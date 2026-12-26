@@ -1,0 +1,187 @@
+/* gifanima — Mature modern Adwaita theme polish */
+
+/* Transparent overlay window */
+window.gifanima-overlay,
+window.gifanima-overlay > *,
+.gifanima-overlay-box {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+    margin: 0;
+}
+
+.gifanima-overlay-dragging {
+    outline: none;
+    border: none;
+}
+
+/* Accent tokens (GTK4 + libadwaita 1.6+ CSS variables) */
+:root {
+    --accent-color: #4fd1c5;
+    --accent-bg-color: #2fb3a7;
+    --accent-fg-color: #081c1a;
+    --pink-accent: #ff76b8;
+}
+@define-color accent_color #4fd1c5;
+@define-color accent_bg_color #2fb3a7;
+@define-color accent_fg_color #081c1a;
+@define-color pink_accent #ff76b8;
+
+/* Launcher surface hierarchy */
+window.gifanima-launcher {
+    background-color: @window_bg_color;
+}
+
+.gifanima-sidebar {
+    background-color: alpha(@window_fg_color, 0.03);
+    border-right: 1px solid alpha(@window_fg_color, 0.07);
+    min-width: 232px;
+}
+
+.gifanima-brand-title {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+
+.gifanima-brand-sub {
+    font-size: 11px;
+    color: @pink_accent;
+    opacity: 0.92;
+    font-weight: 600;
+}
+
+.gifanima-nav-row {
+    border-radius: 10px;
+    margin: 2px 10px;
+    padding: 3px 6px;
+    transition: background-color 140ms ease, border-color 140ms ease;
+    border-left: 3px solid transparent;
+}
+
+.gifanima-nav-row:selected {
+    background-color: alpha(@accent_color, 0.16);
+    border-left: 3px solid @pink_accent;
+    color: @accent_color;
+}
+
+.gifanima-page-title {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+}
+
+.gifanima-page-subtitle {
+    font-size: 13px;
+    opacity: 0.62;
+}
+
+.gifanima-card {
+    background-color: alpha(@card_bg_color, 0.92);
+    border: 1px solid alpha(@window_fg_color, 0.08);
+    border-radius: 14px;
+    padding: 12px;
+    transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.gifanima-card:hover {
+    border-color: alpha(@accent_color, 0.42);
+    box-shadow: 0 6px 20px alpha(#000000, 0.18);
+}
+
+.gifanima-thumb-well {
+    background-image:
+        linear-gradient(45deg, alpha(@window_fg_color, 0.045) 25%, transparent 25%),
+        linear-gradient(-45deg, alpha(@window_fg_color, 0.045) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, alpha(@window_fg_color, 0.045) 75%),
+        linear-gradient(-45deg, transparent 75%, alpha(@window_fg_color, 0.045) 75%);
+    background-size: 16px 16px;
+    background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+    background-color: alpha(@window_bg_color, 0.55);
+    border-radius: 10px;
+    border: 1px solid alpha(@window_fg_color, 0.06);
+}
+
+.gifanima-card-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.gifanima-card-meta {
+    font-size: 11px;
+    opacity: 0.58;
+}
+
+.gifanima-badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.09);
+    color: @window_fg_color;
+}
+
+.gifanima-badge-accent {
+    background-color: alpha(@accent_color, 0.18);
+    color: @accent_color;
+}
+
+.gifanima-badge-warn {
+    background-color: alpha(#f6ad55, 0.18);
+    color: #f6ad55;
+}
+
+.gifanima-badge-muted {
+    background-color: alpha(@window_fg_color, 0.08);
+    opacity: 0.72;
+}
+
+.gifanima-pill-btn {
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.gifanima-pill-btn.active {
+    background-color: alpha(@accent_color, 0.2);
+    color: @accent_color;
+    border: 1px solid alpha(@accent_color, 0.45);
+}
+
+.gifanima-stat-pill {
+    padding: 6px 12px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.05);
+    border: 1px solid alpha(@window_fg_color, 0.07);
+    font-size: 12px;
+}
+
+.gifanima-empty-icon {
+    opacity: 0.45;
+}
+
+.gifanima-drop-banner {
+    background-color: alpha(@accent_color, 0.08);
+    border: 1px solid alpha(@accent_color, 0.22);
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+popover.gifanima-menu > contents {
+    border-radius: 12px;
+    padding: 8px;
+}
+
+scale trough highlight {
+    background-color: #2fb3a7;
+}
+
+scale slider {
+    background-color: #4fd1c5;
+    border-radius: 999px;
+}

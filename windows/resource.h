@@ -1,0 +1,7 @@
+#ifndef GIFANIMA_RESOURCE_H
+#define GIFANIMA_RESOURCE_H
+
+#define IDI_APP_ICON   101
+#define IDR_MASCOT_GIF 201
+
+#endif

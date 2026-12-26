@@ -1,0 +1,12 @@
+# Build artifacts
+*.o
+build/AppDir/
+/gifanima
+/gifanima-launcher
+/gifanima.exe
+/gifanima-x86_64.AppImage
+
+# Editor / OS
+.DS_Store
+*~
+*.swp

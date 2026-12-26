@@ -1,0 +1,231 @@
+#include "app.h"
+#include <string.h>
+#include <unistd.h>
+#include <signal.h>
+#include <malloc.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+/* ---- Daemon IPC Client (auto-reconnecting, SIGPIPE-safe) ---- */
+static void init_sock_path(AppState *app) {
+    const char *env_sock = g_getenv("GIFANIMA_SOCK");
+    if (env_sock && env_sock[0]) {
+        snprintf(app->daemon_sock_path, sizeof(app->daemon_sock_path), "%s", env_sock);
+        return;
+    }
+    const char *xr = g_getenv("XDG_RUNTIME_DIR");
+    if (xr && xr[0]) snprintf(app->daemon_sock_path, sizeof(app->daemon_sock_path), "%s/gifanima.sock", xr);
+    else snprintf(app->daemon_sock_path, sizeof(app->daemon_sock_path), "/tmp/gifanima-%d.sock", (int)getuid());
+}
+
+static void close_daemon_conn(AppState *app) {
+    if (app->daemon_watch_id) {
+        g_source_remove(app->daemon_watch_id);
+        app->daemon_watch_id = 0;
+    }
+    if (app->daemon_chan) {
+        g_io_channel_unref(app->daemon_chan);
+        app->daemon_chan = NULL;
+    }
+    if (app->daemon_fd >= 0) {
+        close(app->daemon_fd);
+        app->daemon_fd = -1;
+    }
+}
+
+static gboolean delayed_reload_cb(gpointer d) {
+    AppState *app = d;
+    if (!app->quitting) daemon_ipc_reload_overlays(app);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer user_data) {
+    (void)ch;
+    AppState *app = (AppState *)user_data;
+    if (cond & (G_IO_HUP | G_IO_ERR)) {
+        close_daemon_conn(app);
+        return G_SOURCE_REMOVE;
+    }
+    char buf[512];
+    ssize_t n = read(app->daemon_fd, buf, sizeof(buf) - 1);
+    if (n == 0) {
+        close_daemon_conn(app);
+        return G_SOURCE_REMOVE;
+    }
+    if (n > 0) {
+        buf[n] = '\0';
+        if (strstr(buf, "CHANGED")) {
+            g_timeout_add(360, delayed_reload_cb, app);
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static bool connect_daemon(AppState *app) {
+    if (app->daemon_fd >= 0) return true;
+    init_sock_path(app);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(app->daemon_sock_path) >= sizeof(a.sun_path)) {
+        close(fd);
+        return false;
+    }
+    strcpy(a.sun_path, app->daemon_sock_path);
+
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+        app->daemon_fd = fd;
+        app->daemon_chan = g_io_channel_unix_new(fd);
+        app->daemon_watch_id = g_io_add_watch(app->daemon_chan, G_IO_IN | G_IO_HUP | G_IO_ERR,
+                                              on_daemon_readable, app);
+        return true;
+    }
+    close(fd);
+    return false;
+}
+
+bool daemon_ipc_send(AppState *app, const char *cmd) {
+    if (!app || !cmd || !cmd[0]) return false;
+    size_t len = strlen(cmd);
+    char *line = g_malloc(len + 2);
+    memcpy(line, cmd, len);
+    line[len] = '\n';
+    line[len + 1] = '\0';
+
+    /* Try existing socket, or auto-reconnect once on failure */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (app->daemon_fd < 0 && !connect_daemon(app)) {
+            continue;
+        }
+        size_t sent = 0;
+        bool ok = true;
+        while (sent < len + 1) {
+            ssize_t w = send(app->daemon_fd, line + sent, (len + 1) - sent, MSG_NOSIGNAL);
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                ok = false;
+                break;
+            }
+            sent += (size_t)w;
+        }
+        if (ok) {
+            g_free(line);
+            return true;
+        }
+        close_daemon_conn(app);
+    }
+    g_free(line);
+    return false;
+}
+
+void daemon_ipc_reload_overlays(AppState *app) {
+    if (!app || app->quitting) return;
+    g_ptr_array_set_size(app->overlays, 0);
+    config_load(app);
+    launcher_schedule_refresh_active(app);
+}
+
+static void load_css(AppState *app) {
+    char *css_path = config_find_asset(app, "style.css");
+    if (!css_path) return;
+    GtkCssProvider *provider = gtk_css_provider_new();
+    gtk_css_provider_load_from_path(provider, css_path);
+    gtk_style_context_add_provider_for_display(
+        gdk_display_get_default(),
+        GTK_STYLE_PROVIDER(provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(provider);
+    g_free(css_path);
+}
+
+static char *g_opt_replace_local = NULL;
+static char *g_opt_replace_online = NULL;
+
+static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
+    (void)gtk_app;
+    AppState *app = (AppState *)user_data;
+
+    if (!app->initialized) {
+        app->initialized = true;
+        config_apply_theme(app);
+        load_css(app);
+        launcher_build(app);
+        launcher_show(app);
+
+        if (g_opt_replace_online && g_opt_replace_online[0]) {
+            g_free(app->replace_target_id);
+            app->replace_target_id = g_strdup(g_opt_replace_online);
+            launcher_show_page(app, "online");
+            launcher_toast(app, "Escolha um GIF/APNG online para substituir");
+        } else if (g_opt_replace_local && g_opt_replace_local[0]) {
+            OverlayItem *t = overlay_find_by_id(app, g_opt_replace_local);
+            launcher_open_file_chooser(app, t);
+        }
+    } else {
+        launcher_show(app);
+    }
+}
+
+int main(int argc, char **argv) {
+    signal(SIGPIPE, SIG_IGN);
+    mallopt(M_MMAP_THRESHOLD, 65536);
+
+    if (!g_getenv("GSK_RENDERER")) g_setenv("GSK_RENDERER", "cairo", TRUE);
+
+    int new_argc = 1;
+    char **new_argv = g_new0(char *, (gsize)argc + 1);
+    new_argv[0] = argv[0];
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--replace-local") == 0 && i + 1 < argc) {
+            g_free(g_opt_replace_local);
+            g_opt_replace_local = g_strdup(argv[++i]);
+        } else if (strcmp(argv[i], "--replace-online") == 0 && i + 1 < argc) {
+            g_free(g_opt_replace_online);
+            g_opt_replace_online = g_strdup(argv[++i]);
+        } else {
+            new_argv[new_argc++] = argv[i];
+        }
+    }
+
+    AppState *app = g_new0(AppState, 1);
+    app->daemon_fd = -1;
+    app->overlays = g_ptr_array_new_with_free_func((GDestroyNotify)overlay_free);
+
+    config_init_paths(app);
+    config_load(app);
+    online_init(app);
+    connect_daemon(app);
+
+    app->gtk_app = adw_application_new(APP_ID ".launcher", G_APPLICATION_NON_UNIQUE);
+    g_signal_connect(app->gtk_app, "activate", G_CALLBACK(on_activate), app);
+
+    int status = g_application_run(G_APPLICATION(app->gtk_app), new_argc, new_argv);
+
+    app->quitting = true;
+    if (app->active_refresh_idle) { g_source_remove(app->active_refresh_idle); app->active_refresh_idle = 0; }
+    if (app->library_refresh_idle) { g_source_remove(app->library_refresh_idle); app->library_refresh_idle = 0; }
+    close_daemon_conn(app);
+    launcher_shutdown_previews(app);
+    online_cleanup(app);
+    g_ptr_array_unref(app->overlays);
+    g_object_unref(app->gtk_app);
+    g_free(app->config_dir);
+    g_free(app->config_path);
+    g_free(app->data_dir);
+    g_free(app->library_dir);
+    g_free(app->cache_dir);
+    g_free(app->assets_dir);
+    g_free(app->icon_path);
+    g_free(app->replace_target_id);
+    g_free(app->pending_add_path);
+    g_free(app);
+    g_free(g_opt_replace_local);
+    g_free(g_opt_replace_online);
+    g_free(new_argv);
+    return status;
+}

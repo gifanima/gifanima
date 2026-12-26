@@ -1,0 +1,2093 @@
+#define _GNU_SOURCE
+#include "stream_anim.h"
+#include "tray_sdbus.h"
+#include "xdg-shell-client-protocol.h"
+#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+
+#include <wayland-client.h>
+#include <wayland-cursor.h>
+#include <cairo.h>
+#include <pango/pangocairo.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <time.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <linux/input-event-codes.h>
+
+#define MAX_OVERLAYS 64
+#define MAX_CLIENTS  16
+#define MENU_W       256
+#define MENU_PAD     8
+
+/* ---- Monotonic time in ms ---- */
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
+}
+
+static char *xstrdup(const char *s) { return s ? strdup(s) : NULL; }
+
+static double clamp_d(double v, double lo, double hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+static int clamp_i(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+/* ---- SHM Buffer ---- */
+typedef struct {
+    struct wl_buffer *wl_buf;
+    void *data;
+    size_t size;
+    int width, height, stride;
+    bool busy;
+    uint64_t busy_since_ms;
+} ShmBuf;
+
+static void shm_buf_destroy(ShmBuf *b) {
+    if (!b) return;
+    if (b->wl_buf) wl_buffer_destroy(b->wl_buf);
+    if (b->data && b->data != MAP_FAILED) munmap(b->data, b->size);
+    memset(b, 0, sizeof(*b));
+}
+
+static void on_buf_release(void *data, struct wl_buffer *buf) {
+    (void)buf;
+    ShmBuf *b = (ShmBuf *)data;
+    b->busy = false;
+}
+
+static const struct wl_buffer_listener buf_listener = {
+    .release = on_buf_release
+};
+
+static bool shm_buf_alloc(struct wl_shm *shm, ShmBuf *b, int w, int h) {
+    shm_buf_destroy(b);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    int stride = w * 4;
+    size_t size = (size_t)stride * (size_t)h;
+    int fd = memfd_create("gifanima-shm", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    if (ftruncate(fd, (off_t)size) < 0) { close(fd); return false; }
+    void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (data == MAP_FAILED) { close(fd); return false; }
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
+    struct wl_buffer *wl_buf = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    if (!wl_buf) { munmap(data, size); return false; }
+    b->wl_buf = wl_buf;
+    b->data = data;
+    b->size = size;
+    b->width = w;
+    b->height = h;
+    b->stride = stride;
+    b->busy = false;
+    wl_buffer_add_listener(wl_buf, &buf_listener, b);
+    return true;
+}
+
+/* ---- Settings ---- */
+typedef struct {
+    bool tray_enabled;
+    bool start_minimized;
+    bool always_on_top;
+    bool lock_new_gifs;
+    bool restore_session;
+    bool scroll_resize;
+    double default_scale;
+    double default_opacity;
+    double default_speed;
+    int theme;
+} Settings;
+
+typedef struct _Daemon Daemon;
+
+typedef struct {
+    char *id;
+    char *name;
+    char *path;
+    char *source;
+    int x, y;
+    double scale;
+    double opacity;
+    double speed;
+    bool paused;
+    bool locked;
+    bool visible;
+    bool flip_x;
+    bool pixel_art;
+
+    StreamAnim *anim;
+    int surf_w, surf_h;
+    uint64_t next_frame_ms;
+    bool need_redraw;
+    bool mapped;
+    bool configured;
+
+    struct wl_surface *surface;
+    struct zwlr_layer_surface_v1 *layer_surface;
+    struct wl_callback *frame_cb;
+    ShmBuf bufs[2];
+    int cur_buf;
+
+    Daemon *d;
+} Overlay;
+
+/* ---- Menu Popup Item ---- */
+typedef enum {
+    MACT_NONE = 0,
+    MACT_PAUSE,
+    MACT_LOCK,
+    MACT_ONTOP,
+    MACT_SCALE_SLIDER,
+    MACT_SCALE_RESET,
+    MACT_OPACITY_SLIDER,
+    MACT_SPEED,
+    MACT_FLIP,
+    MACT_CENTER,
+    MACT_REPLACE_LOCAL,
+    MACT_REPLACE_ONLINE,
+    MACT_OPEN_LAUNCHER,
+    MACT_REMOVE
+} MenuAct;
+
+typedef struct {
+    MenuAct act;
+    int x, y, w, h;
+    double val;
+    const char *label;
+    bool destructive;
+    bool active;
+} MenuHit;
+
+#define MAX_MENU_HITS 24
+
+typedef struct {
+    bool open;
+    Overlay *owner;
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_popup *popup;
+    ShmBuf buf;
+    int width, height;
+    int hover_idx;
+    int dragging_slider; /* -1 none, 0 scale, 1 opacity */
+    MenuHit hits[MAX_MENU_HITS];
+    int hit_count;
+} PopupMenu;
+
+struct _Daemon {
+    bool running;
+    bool all_paused;
+    bool all_hidden;
+    bool dirty_save;
+    uint64_t save_deadline_ms;
+    uint64_t restack_at_ms; /* re-stack LAYER_BOTTOM above desktop widgets after boot */
+
+    Settings settings;
+    Overlay *overlays[MAX_OVERLAYS];
+    int overlay_count;
+    uint64_t id_seq;
+
+    /* Screen dimensions (logical) */
+    int screen_w, screen_h;
+
+    /* Paths */
+    char config_dir[512];
+    char config_path[560];
+    char library_dir[560];
+    char assets_dir[512];
+    char icon_path[560];
+    char sock_path[256];
+    char launcher_bin[560];
+
+    /* Wayland globals */
+    struct wl_display *display;
+    struct wl_registry *registry;
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    struct wl_keyboard *keyboard;
+    struct wl_output *output;
+    struct xdg_wm_base *wm_base;
+    struct zwlr_layer_shell_v1 *layer_shell;
+    struct wl_cursor_theme *cursor_theme;
+    struct wl_surface *cursor_surface;
+
+    /* Pointer / Drag state */
+    Overlay *ptr_overlay;
+    bool ptr_on_menu;
+    double ptr_sx, ptr_sy;
+    uint32_t last_enter_serial;
+    bool dragging;
+    bool drag_use_hypr;
+    bool drag_pending_commit;
+    Overlay *drag_item;
+    int drag_grab_off_x, drag_grab_off_y;
+    double drag_anchor_sx, drag_anchor_sy;
+
+    /* Popup menu */
+    PopupMenu menu;
+
+    /* System tray */
+    SdTray *tray;
+
+    /* IPC server */
+    int listen_fd;
+    int clients[MAX_CLIENTS];
+    int client_count;
+    char client_buf[MAX_CLIENTS][2048];
+    size_t client_len[MAX_CLIENTS];
+
+    /* Launcher subprocess */
+    pid_t launcher_pid;
+};
+
+/* ---- Forward declarations ---- */
+static void menu_close(Daemon *d);
+static void menu_open(Daemon *d, Overlay *ov, int px, int py);
+static void menu_render(Daemon *d);
+static void overlay_destroy_wl(Overlay *ov);
+static void overlay_create_wl(Overlay *ov);
+static void overlay_commit(Overlay *ov);
+static void schedule_save(Daemon *d);
+static void save_config(Daemon *d);
+static void spawn_launcher(Daemon *d, const char *extra_arg1, const char *extra_arg2);
+static void daemon_broadcast_state(Daemon *d);
+
+/* ---- Hyprland IPC cursorpos (fast 50ms timeout) ---- */
+static bool hypr_get_cursor(int *out_x, int *out_y) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const char *rt  = getenv("XDG_RUNTIME_DIR");
+    if (!sig || !sig[0] || !rt || !rt[0]) return false;
+    char sp[256];
+    int n = snprintf(sp, sizeof(sp), "%s/hypr/%s/.socket.sock", rt, sig);
+    if (n <= 0 || (size_t)n >= sizeof(sp)) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 30000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(sp) >= sizeof(a.sun_path)) { close(fd); return false; }
+    strcpy(a.sun_path, sp);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return false; }
+    if (write(fd, "j/cursorpos", 11) <= 0) { close(fd); return false; }
+    char buf[256];
+    ssize_t r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (r <= 0) return false;
+    buf[r] = '\0';
+    const char *px = strstr(buf, "\"x\":");
+    const char *py = strstr(buf, "\"y\":");
+    if (!px || !py) return false;
+    if (out_x) *out_x = atoi(px + 4);
+    if (out_y) *out_y = atoi(py + 4);
+    return true;
+}
+
+/* ---- Minimal paths & helpers ---- */
+static void mkdir_p(const char *path) {
+    char tmp[600];
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(tmp, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(tmp, 0755);
+}
+
+static void init_paths(Daemon *d) {
+    const char *home = getenv("HOME");
+    if (!home) home = "/tmp";
+    const char *xc = getenv("XDG_CONFIG_HOME");
+    const char *xd = getenv("XDG_DATA_HOME");
+    const char *xr = getenv("XDG_RUNTIME_DIR");
+
+    if (xc && xc[0]) snprintf(d->config_dir, sizeof(d->config_dir), "%s/gifanima", xc);
+    else snprintf(d->config_dir, sizeof(d->config_dir), "%s/.config/gifanima", home);
+    snprintf(d->config_path, sizeof(d->config_path), "%s/config.json", d->config_dir);
+
+    if (xd && xd[0]) snprintf(d->library_dir, sizeof(d->library_dir), "%s/gifanima/library", xd);
+    else snprintf(d->library_dir, sizeof(d->library_dir), "%s/.local/share/gifanima/library", home);
+
+    mkdir_p(d->config_dir);
+    mkdir_p(d->library_dir);
+
+    if (xr && xr[0]) snprintf(d->sock_path, sizeof(d->sock_path), "%s/gifanima.sock", xr);
+    else snprintf(d->sock_path, sizeof(d->sock_path), "/tmp/gifanima-%d.sock", (int)getuid());
+
+    /* Locate assets & launcher binary */
+    const char *appdir = getenv("APPDIR");
+    if (appdir && appdir[0]) {
+        snprintf(d->assets_dir, sizeof(d->assets_dir), "%s/usr/share/gifanima", appdir);
+        snprintf(d->launcher_bin, sizeof(d->launcher_bin), "%s/usr/bin/gifanima-launcher", appdir);
+    } else {
+        char exe[512] = {0};
+        ssize_t el = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        if (el > 0) {
+            exe[el] = '\0';
+            char *slash = strrchr(exe, '/');
+            if (slash) *slash = '\0';
+            snprintf(d->assets_dir, sizeof(d->assets_dir), "%s/assets", exe);
+            snprintf(d->launcher_bin, sizeof(d->launcher_bin), "%s/gifanima-launcher", exe);
+            if (access(d->assets_dir, F_OK) != 0)
+                snprintf(d->assets_dir, sizeof(d->assets_dir), "%s/../share/gifanima", exe);
+        } else {
+            snprintf(d->assets_dir, sizeof(d->assets_dir), "assets");
+            snprintf(d->launcher_bin, sizeof(d->launcher_bin), "./gifanima-launcher");
+        }
+    }
+    snprintf(d->icon_path, sizeof(d->icon_path), "%s/icons/hicolor/64x64/apps/gifanima.png", d->assets_dir);
+    if (access(d->icon_path, F_OK) != 0)
+        snprintf(d->icon_path, sizeof(d->icon_path), "%s/gifanima.png", d->assets_dir);
+
+    /* Ensure tray icon & dock icons/desktop entry exist at stable non-AppImage paths */
+    char tray_dir[600];
+    if (xd && xd[0]) snprintf(tray_dir, sizeof(tray_dir), "%s/gifanima/tray-icons", xd);
+    else snprintf(tray_dir, sizeof(tray_dir), "%s/.local/share/gifanima/tray-icons", home);
+    mkdir_p(tray_dir);
+    char tray_dst[640];
+    snprintf(tray_dst, sizeof(tray_dst), "%s/gifanima.png", tray_dir);
+    if (access(d->icon_path, R_OK) == 0) {
+        FILE *sf = fopen(d->icon_path, "rb");
+        FILE *df = fopen(tray_dst, "wb");
+        if (sf && df) {
+            char cpbuf[4096];
+            size_t rn;
+            while ((rn = fread(cpbuf, 1, sizeof(cpbuf), sf)) > 0) fwrite(cpbuf, 1, rn, df);
+        }
+        if (sf) fclose(sf);
+        if (df) fclose(df);
+    }
+
+    /* Install hicolor icons + io.github.gifanima.desktop so Wayland docks always show the app icon */
+    const char *data_base = (xd && xd[0]) ? xd : NULL;
+    char data_fallback[512];
+    if (!data_base) {
+        snprintf(data_fallback, sizeof(data_fallback), "%s/.local/share", home);
+        data_base = data_fallback;
+    }
+    const char *sizes[] = { "128x128", "256x256" };
+    for (size_t si = 0; si < 2; si++) {
+        char src_ic[640], dst_dir[640], dst1[700], dst2[700];
+        snprintf(src_ic, sizeof(src_ic), "%s/icons/hicolor/%s/apps/gifanima.png", d->assets_dir, sizes[si]);
+        if (access(src_ic, R_OK) != 0) snprintf(src_ic, sizeof(src_ic), "%s/gifanima.png", d->assets_dir);
+        snprintf(dst_dir, sizeof(dst_dir), "%s/icons/hicolor/%s/apps", data_base, sizes[si]);
+        mkdir_p(dst_dir);
+        snprintf(dst1, sizeof(dst1), "%s/gifanima.png", dst_dir);
+        snprintf(dst2, sizeof(dst2), "%s/io.github.gifanima.png", dst_dir);
+        const char *dsts[] = { dst1, dst2 };
+        for (size_t di = 0; di < 2; di++) {
+            FILE *sf = fopen(src_ic, "rb");
+            FILE *df = fopen(dsts[di], "wb");
+            if (sf && df) {
+                char cpbuf[4096]; size_t rn;
+                while ((rn = fread(cpbuf, 1, sizeof(cpbuf), sf)) > 0) fwrite(cpbuf, 1, rn, df);
+            }
+            if (sf) fclose(sf);
+            if (df) fclose(df);
+        }
+    }
+    char apps_dir[640], desk_path[700];
+    snprintf(apps_dir, sizeof(apps_dir), "%s/applications", data_base);
+    mkdir_p(apps_dir);
+    snprintf(desk_path, sizeof(desk_path), "%s/io.github.gifanima.desktop", apps_dir);
+    const char *appimage_env = getenv("APPIMAGE");
+    if (appimage_env && appimage_env[0]) {
+        FILE *df = fopen(desk_path, "wb");
+        if (df) {
+            fprintf(df,
+                "[Desktop Entry]\n"
+                "Name=gifanima\n"
+                "GenericName=Desktop GIF Overlay\n"
+                "Comment=GIFs animados transparentes na tela\n"
+                "Exec=\"%s\" %%U\n"
+                "Icon=io.github.gifanima\n"
+                "Terminal=false\n"
+                "Type=Application\n"
+                "Categories=Graphics;\n"
+                "StartupWMClass=io.github.gifanima\n",
+                appimage_env);
+            fclose(df);
+        }
+    }
+
+    d->screen_w = 1920;
+    d->screen_h = 1080;
+}
+
+/* ---- Simple JSON helpers (zero GLib dependency) ---- */
+static void json_escape_write(FILE *fp, const char *s) {
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        if (*p == '"') fputs("\\\"", fp);
+        else if (*p == '\\') fputs("\\\\", fp);
+        else if (*p == '\n') fputs("\\n", fp);
+        else if (*p == '\r') fputs("\\r", fp);
+        else if (*p == '\t') fputs("\\t", fp);
+        else if (*p < 0x20) continue;
+        else fputc((int)*p, fp);
+    }
+    fputc('"', fp);
+}
+
+static bool json_find_key(const char *obj, const char *key, const char **out_val) {
+    char pat[96];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(obj, pat);
+    if (!p) return false;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (out_val) *out_val = p;
+    return true;
+}
+
+static bool json_read_bool(const char *obj, const char *key, bool def) {
+    const char *v = NULL;
+    if (!json_find_key(obj, key, &v)) return def;
+    if (strncmp(v, "true", 4) == 0) return true;
+    if (strncmp(v, "false", 5) == 0) return false;
+    return def;
+}
+
+static double json_read_num(const char *obj, const char *key, double def) {
+    const char *v = NULL;
+    if (!json_find_key(obj, key, &v)) return def;
+    char *end = NULL;
+    double d = strtod(v, &end);
+    if (end == v || !isfinite(d)) return def;
+    return d;
+}
+
+static bool json_read_str(const char *obj, const char *key, char *out, size_t cap) {
+    const char *v = NULL;
+    if (!json_find_key(obj, key, &v) || *v != '"') return false;
+    v++;
+    size_t i = 0;
+    while (*v && *v != '"' && i + 1 < cap) {
+        if (*v == '\\' && v[1]) {
+            v++;
+            if (*v == 'n') out[i++] = '\n';
+            else if (*v == 't') out[i++] = '\t';
+            else out[i++] = *v;
+            v++;
+        } else {
+            out[i++] = *v++;
+        }
+    }
+    out[i] = '\0';
+    return true;
+}
+
+static void settings_defaults(Settings *s) {
+    s->tray_enabled = true;
+    s->start_minimized = false;
+    s->always_on_top = true;
+    s->lock_new_gifs = false;
+    s->restore_session = true;
+    s->scroll_resize = true;
+    s->default_scale = 1.0;
+    s->default_opacity = 1.0;
+    s->default_speed = 1.0;
+    s->theme = 0;
+}
+
+static Overlay *overlay_find(Daemon *d, const char *id) {
+    if (!id) return NULL;
+    for (int i = 0; i < d->overlay_count; i++) {
+        if (d->overlays[i] && strcmp(d->overlays[i]->id, id) == 0) return d->overlays[i];
+    }
+    return NULL;
+}
+
+static void name_from_path(const char *path, char *out, size_t cap) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    snprintf(out, cap, "%s", base);
+    char *dot = strrchr(out, '.');
+    if (dot && dot != out) *dot = '\0';
+    for (char *p = out; *p; p++) if (*p == '_' || *p == '-') *p = ' ';
+}
+
+static Overlay *overlay_add(Daemon *d, const char *path, const char *name, const char *source,
+                            bool pixel_art, const char *fixed_id) {
+    if (d->overlay_count >= MAX_OVERLAYS) return NULL;
+    char err[160] = {0};
+    StreamAnim *sa = stream_anim_open(path, 560, err, sizeof(err));
+    if (!sa) {
+        fprintf(stderr, "gifanima: failed to open %s: %s\n", path, err);
+        return NULL;
+    }
+
+    Overlay *ov = calloc(1, sizeof(Overlay));
+    ov->d = d;
+    if (fixed_id && fixed_id[0]) {
+        ov->id = xstrdup(fixed_id);
+    } else {
+        char idbuf[64];
+        snprintf(idbuf, sizeof(idbuf), "gif_%llu_%llu", (unsigned long long)now_ms(), (unsigned long long)++d->id_seq);
+        ov->id = xstrdup(idbuf);
+    }
+    char nbuf[256];
+    if (name && name[0]) snprintf(nbuf, sizeof(nbuf), "%s", name);
+    else name_from_path(path, nbuf, sizeof(nbuf));
+    ov->name = xstrdup(nbuf);
+    ov->path = xstrdup(path);
+    ov->source = xstrdup(source && source[0] ? source : "local");
+    ov->pixel_art = pixel_art;
+    ov->anim = sa;
+
+    double sc = clamp_d(d->settings.default_scale, 0.15, 3.5);
+    int longest = stream_anim_width(sa) > stream_anim_height(sa) ? stream_anim_width(sa) : stream_anim_height(sa);
+    if (longest > 360 && fabs(sc - 1.0) < 0.01) {
+        sc = clamp_d(280.0 / (double)longest, 0.25, 1.0);
+    }
+    ov->scale = sc;
+    ov->opacity = clamp_d(d->settings.default_opacity, 0.15, 1.0);
+    ov->speed = clamp_d(d->settings.default_speed, 0.25, 3.0);
+    ov->paused = false;
+    ov->locked = d->settings.lock_new_gifs;
+    ov->visible = true;
+    ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
+    ov->surf_h = clamp_i((int)lround((double)stream_anim_height(sa) * ov->scale), 24, 2400);
+
+    int off = (d->overlay_count % 6) * 32 - 60;
+    ov->x = clamp_i((d->screen_w - ov->surf_w) / 2 + off, 0, d->screen_w > ov->surf_w ? d->screen_w - ov->surf_w : 0);
+    ov->y = clamp_i((d->screen_h - ov->surf_h) / 2 + off, 0, d->screen_h > ov->surf_h ? d->screen_h - ov->surf_h : 0);
+    ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(sa) / ov->speed);
+    ov->need_redraw = true;
+
+    d->overlays[d->overlay_count++] = ov;
+    return ov;
+}
+
+static void overlay_free(Overlay *ov) {
+    if (!ov) return;
+    if (ov->d && ov->d->menu.open && ov->d->menu.owner == ov) menu_close(ov->d);
+    if (ov->d && ov->d->drag_item == ov) { ov->d->dragging = false; ov->d->drag_item = NULL; }
+    if (ov->d && ov->d->ptr_overlay == ov) ov->d->ptr_overlay = NULL;
+    overlay_destroy_wl(ov);
+    stream_anim_free(ov->anim);
+    free(ov->id);
+    free(ov->name);
+    free(ov->path);
+    free(ov->source);
+    free(ov);
+}
+
+static void overlay_remove(Daemon *d, Overlay *ov) {
+    for (int i = 0; i < d->overlay_count; i++) {
+        if (d->overlays[i] == ov) {
+            overlay_free(ov);
+            for (int j = i; j + 1 < d->overlay_count; j++) d->overlays[j] = d->overlays[j + 1];
+            d->overlays[--d->overlay_count] = NULL;
+            schedule_save(d);
+            sd_tray_refresh(d->tray);
+            daemon_broadcast_state(d);
+            return;
+        }
+    }
+}
+
+static void load_config(Daemon *d) {
+    settings_defaults(&d->settings);
+    FILE *fp = fopen(d->config_path, "rb");
+    if (!fp) return;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    if (sz <= 0 || sz > 2 * 1024 * 1024) { fclose(fp); return; }
+    rewind(fp);
+    char *txt = malloc((size_t)sz + 1);
+    if (!txt) { fclose(fp); return; }
+    size_t got = fread(txt, 1, (size_t)sz, fp);
+    fclose(fp);
+    txt[got] = '\0';
+
+    const char *so = strstr(txt, "\"settings\"");
+    if (so) {
+        d->settings.tray_enabled    = json_read_bool(so, "tray_enabled", true);
+        d->settings.start_minimized = json_read_bool(so, "start_minimized", false);
+        d->settings.always_on_top   = json_read_bool(so, "always_on_top", true);
+        d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
+        d->settings.restore_session = json_read_bool(so, "restore_session", true);
+        d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
+        d->settings.default_scale   = clamp_d(json_read_num(so, "default_scale", 1.0), 0.2, 3.5);
+        d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
+        d->settings.default_speed   = clamp_d(json_read_num(so, "default_speed", 1.0), 0.25, 3.0);
+        d->settings.theme           = clamp_i((int)json_read_num(so, "theme", 0), 0, 2);
+    }
+
+    if (d->settings.restore_session) {
+        const char *arr = strstr(txt, "\"overlays\"");
+        if (arr) {
+            const char *p = strchr(arr, '[');
+            while (p) {
+                const char *ob = strchr(p, '{');
+                if (!ob) break;
+                const char *cb = strchr(ob, '}');
+                if (!cb) break;
+                size_t ol = (size_t)(cb - ob + 1);
+                char *item_json = malloc(ol + 1);
+                if (!item_json) break;
+                memcpy(item_json, ob, ol);
+                item_json[ol] = '\0';
+
+                char path[1024] = {0}, name[256] = {0}, src[64] = {0}, id[96] = {0};
+                if (json_read_str(item_json, "path", path, sizeof(path)) && access(path, R_OK) == 0) {
+                    json_read_str(item_json, "name", name, sizeof(name));
+                    json_read_str(item_json, "source", src, sizeof(src));
+                    json_read_str(item_json, "id", id, sizeof(id));
+                    bool pix = json_read_bool(item_json, "pixel_art", false);
+                    Overlay *ov = overlay_add(d, path, name, src, pix, id);
+                    if (ov) {
+                        ov->x = (int)json_read_num(item_json, "x", ov->x);
+                        ov->y = (int)json_read_num(item_json, "y", ov->y);
+                        ov->scale = clamp_d(json_read_num(item_json, "scale", ov->scale), 0.15, 3.5);
+                        ov->opacity = clamp_d(json_read_num(item_json, "opacity", ov->opacity), 0.15, 1.0);
+                        ov->speed = clamp_d(json_read_num(item_json, "speed", ov->speed), 0.25, 3.0);
+                        ov->paused = json_read_bool(item_json, "paused", false);
+                        ov->locked = json_read_bool(item_json, "locked", false);
+                        ov->visible = json_read_bool(item_json, "visible", true);
+                        ov->flip_x = json_read_bool(item_json, "flip_x", false);
+                        ov->surf_w = clamp_i((int)lround((double)stream_anim_width(ov->anim) * ov->scale), 24, 2400);
+                        ov->surf_h = clamp_i((int)lround((double)stream_anim_height(ov->anim) * ov->scale), 24, 2400);
+                    }
+                }
+                free(item_json);
+                p = cb + 1;
+            }
+        }
+    }
+    free(txt);
+}
+
+static void reload_settings_only(Daemon *d) {
+    FILE *fp = fopen(d->config_path, "rb");
+    if (!fp) return;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    if (sz <= 0 || sz > 2 * 1024 * 1024) { fclose(fp); return; }
+    rewind(fp);
+    char *txt = malloc((size_t)sz + 1);
+    if (!txt) { fclose(fp); return; }
+    size_t got = fread(txt, 1, (size_t)sz, fp);
+    fclose(fp);
+    txt[got] = '\0';
+
+    const char *so = strstr(txt, "\"settings\"");
+    if (so) {
+        bool old_tray = d->settings.tray_enabled;
+        bool old_top = d->settings.always_on_top;
+        d->settings.tray_enabled    = json_read_bool(so, "tray_enabled", true);
+        d->settings.start_minimized = json_read_bool(so, "start_minimized", false);
+        d->settings.always_on_top   = json_read_bool(so, "always_on_top", true);
+        d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
+        d->settings.restore_session = json_read_bool(so, "restore_session", true);
+        d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
+        d->settings.default_scale   = clamp_d(json_read_num(so, "default_scale", 1.0), 0.2, 3.5);
+        d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
+        d->settings.default_speed   = clamp_d(json_read_num(so, "default_speed", 1.0), 0.25, 3.0);
+        d->settings.theme           = clamp_i((int)json_read_num(so, "theme", 0), 0, 2);
+
+        if (old_tray != d->settings.tray_enabled) {
+            sd_tray_set_enabled(d->tray, d->settings.tray_enabled);
+        }
+        if (old_top != d->settings.always_on_top) {
+            for (int i = 0; i < d->overlay_count; i++) {
+                Overlay *ov = d->overlays[i];
+                if (ov->layer_surface) {
+                    zwlr_layer_surface_v1_set_layer(ov->layer_surface,
+                        d->settings.always_on_top ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM);
+                    wl_surface_commit(ov->surface);
+                }
+            }
+        }
+    }
+    free(txt);
+}
+
+static void save_config(Daemon *d) {
+    d->dirty_save = false;
+    FILE *fp = fopen(d->config_path, "wb");
+    if (!fp) return;
+    fprintf(fp,
+        "{\n"
+        "  \"settings\" : {\n"
+        "    \"tray_enabled\" : %s,\n"
+        "    \"start_minimized\" : %s,\n"
+        "    \"always_on_top\" : %s,\n"
+        "    \"lock_new_gifs\" : %s,\n"
+        "    \"restore_session\" : %s,\n"
+        "    \"scroll_resize\" : %s,\n"
+        "    \"default_scale\" : %.3f,\n"
+        "    \"default_opacity\" : %.3f,\n"
+        "    \"default_speed\" : %.3f,\n"
+        "    \"theme\" : %d\n"
+        "  },\n"
+        "  \"overlays\" : [",
+        d->settings.tray_enabled ? "true" : "false",
+        d->settings.start_minimized ? "true" : "false",
+        d->settings.always_on_top ? "true" : "false",
+        d->settings.lock_new_gifs ? "true" : "false",
+        d->settings.restore_session ? "true" : "false",
+        d->settings.scroll_resize ? "true" : "false",
+        d->settings.default_scale,
+        d->settings.default_opacity,
+        d->settings.default_speed,
+        d->settings.theme);
+
+    for (int i = 0; i < d->overlay_count; i++) {
+        Overlay *ov = d->overlays[i];
+        fprintf(fp, "%s\n    {\n", i > 0 ? "," : "");
+        fputs("      \"id\" : ", fp);     json_escape_write(fp, ov->id);     fputs(",\n", fp);
+        fputs("      \"name\" : ", fp);   json_escape_write(fp, ov->name);   fputs(",\n", fp);
+        fputs("      \"path\" : ", fp);   json_escape_write(fp, ov->path);   fputs(",\n", fp);
+        fputs("      \"source\" : ", fp); json_escape_write(fp, ov->source); fputs(",\n", fp);
+        fprintf(fp,
+            "      \"x\" : %d,\n"
+            "      \"y\" : %d,\n"
+            "      \"scale\" : %.3f,\n"
+            "      \"opacity\" : %.3f,\n"
+            "      \"speed\" : %.3f,\n"
+            "      \"paused\" : %s,\n"
+            "      \"locked\" : %s,\n"
+            "      \"visible\" : %s,\n"
+            "      \"flip_x\" : %s,\n"
+            "      \"pixel_art\" : %s\n"
+            "    }",
+            ov->x, ov->y, ov->scale, ov->opacity, ov->speed,
+            ov->paused ? "true" : "false",
+            ov->locked ? "true" : "false",
+            ov->visible ? "true" : "false",
+            ov->flip_x ? "true" : "false",
+            ov->pixel_art ? "true" : "false");
+    }
+    fprintf(fp, "%s]\n}\n", d->overlay_count > 0 ? "\n  " : "");
+    fclose(fp);
+}
+
+static void schedule_save(Daemon *d) {
+    d->dirty_save = true;
+    d->save_deadline_ms = now_ms() + 300;
+}
+
+/* ---- Wayland Overlay Surface ---- */
+static void overlay_render_buf(Overlay *ov) {
+    if (!ov || !ov->configured || !ov->surface || !ov->anim) return;
+    if (!ov->visible || ov->d->all_hidden) return;
+    int w = ov->surf_w, h = ov->surf_h;
+    if (w < 1 || h < 1) return;
+
+    int bi = ov->cur_buf ^ 1;
+    ShmBuf *b = &ov->bufs[bi];
+    if (b->busy) {
+        /* Safety unstick if compositor withheld wl_buffer.release (e.g. occluded on boot) */
+        if (now_ms() - b->busy_since_ms < 1500) {
+            ov->need_redraw = true;
+            return;
+        }
+        b->busy = false;
+    }
+    if (!b->wl_buf || b->width != w || b->height != h) {
+        if (!shm_buf_alloc(ov->d->shm, b, w, h)) return;
+    }
+
+    cairo_surface_t *cs = cairo_image_surface_create_for_data(
+        (unsigned char *)b->data, CAIRO_FORMAT_ARGB32, w, h, b->stride);
+    cairo_t *cr = cairo_create(cs);
+
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+
+    cairo_surface_t *src = stream_anim_surface(ov->anim);
+    if (src) {
+        double sx = (double)w / (double)stream_anim_width(ov->anim);
+        double sy = (double)h / (double)stream_anim_height(ov->anim);
+        cairo_save(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        if (ov->flip_x) {
+            cairo_translate(cr, (double)w, 0);
+            cairo_scale(cr, -sx, sy);
+        } else {
+            cairo_scale(cr, sx, sy);
+        }
+        cairo_set_source_surface(cr, src, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr),
+                                 ov->pixel_art ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_BILINEAR);
+        double a = clamp_d(ov->opacity, 0.15, 1.0);
+        if (a >= 0.999) cairo_paint(cr);
+        else cairo_paint_with_alpha(cr, a);
+        cairo_restore(cr);
+    }
+
+    /* No green/teal outline when dragging — keep GIF clean */
+
+    cairo_destroy(cr);
+    cairo_surface_destroy(cs);
+
+    wl_surface_attach(ov->surface, b->wl_buf, 0, 0);
+    wl_surface_damage_buffer(ov->surface, 0, 0, w, h);
+    b->busy = true;
+    b->busy_since_ms = now_ms();
+    ov->cur_buf = bi;
+    ov->need_redraw = false;
+}
+
+static void on_drag_frame_done(void *data, struct wl_callback *cb, uint32_t time);
+static const struct wl_callback_listener drag_frame_listener = {
+    .done = on_drag_frame_done
+};
+
+static void overlay_commit(Overlay *ov) {
+    if (!ov || !ov->surface || !ov->layer_surface) return;
+    zwlr_layer_surface_v1_set_size(ov->layer_surface, (uint32_t)ov->surf_w, (uint32_t)ov->surf_h);
+    zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+    if (ov->need_redraw) overlay_render_buf(ov);
+    wl_surface_commit(ov->surface);
+}
+
+static void apply_drag_position(Daemon *d) {
+    if (!d->dragging || !d->drag_item || d->drag_item->locked) return;
+    Overlay *ov = d->drag_item;
+    if (!d->drag_use_hypr) return;
+    int cx = 0, cy = 0;
+    if (!hypr_get_cursor(&cx, &cy)) return;
+    int nx = clamp_i(cx - d->drag_grab_off_x, -ov->surf_w + 24, d->screen_w - 24);
+    int ny = clamp_i(cy - d->drag_grab_off_y, -ov->surf_h + 24, d->screen_h - 24);
+    if (nx == ov->x && ny == ov->y) return;
+    ov->x = nx;
+    ov->y = ny;
+    if (ov->layer_surface) {
+        zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+        if (!ov->frame_cb) {
+            ov->frame_cb = wl_surface_frame(ov->surface);
+            wl_callback_add_listener(ov->frame_cb, &drag_frame_listener, ov);
+        }
+        wl_surface_commit(ov->surface);
+        d->drag_pending_commit = false;
+    }
+}
+
+static void on_drag_frame_done(void *data, struct wl_callback *cb, uint32_t time) {
+    (void)time;
+    Overlay *ov = (Overlay *)data;
+    wl_callback_destroy(cb);
+    ov->frame_cb = NULL;
+    if (ov->d->dragging && ov->d->drag_item == ov && ov->d->drag_pending_commit) {
+        apply_drag_position(ov->d);
+    }
+}
+
+static void on_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
+                               uint32_t serial, uint32_t w, uint32_t h) {
+    (void)w; (void)h;
+    Overlay *ov = (Overlay *)data;
+    zwlr_layer_surface_v1_ack_configure(ls, serial);
+    ov->configured = true;
+    ov->need_redraw = true;
+    overlay_render_buf(ov);
+    wl_surface_commit(ov->surface);
+}
+
+static void on_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
+    (void)ls;
+    Overlay *ov = (Overlay *)data;
+    overlay_destroy_wl(ov);
+}
+
+static const struct zwlr_layer_surface_v1_listener layer_listener = {
+    .configure = on_layer_configure,
+    .closed = on_layer_closed
+};
+
+static void overlay_create_wl(Overlay *ov) {
+    Daemon *d = ov->d;
+    if (!d->compositor || !d->layer_shell || !d->shm) return;
+    if (ov->surface) return;
+    if (!ov->visible || d->all_hidden) return;
+
+    ov->surface = wl_compositor_create_surface(d->compositor);
+    uint32_t layer = d->settings.always_on_top
+        ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
+        : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+    ov->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+        d->layer_shell, ov->surface, NULL, layer, "gifanima-overlay");
+    zwlr_layer_surface_v1_set_anchor(ov->layer_surface,
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_size(ov->layer_surface, (uint32_t)ov->surf_w, (uint32_t)ov->surf_h);
+    zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+    zwlr_layer_surface_v1_set_exclusive_zone(ov->layer_surface, -1);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(ov->layer_surface,
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_add_listener(ov->layer_surface, &layer_listener, ov);
+    ov->configured = false;
+    ov->need_redraw = true;
+    wl_surface_commit(ov->surface);
+}
+
+static void overlay_destroy_wl(Overlay *ov) {
+    if (!ov) return;
+    if (ov->frame_cb) { wl_callback_destroy(ov->frame_cb); ov->frame_cb = NULL; }
+    if (ov->layer_surface) { zwlr_layer_surface_v1_destroy(ov->layer_surface); ov->layer_surface = NULL; }
+    if (ov->surface) { wl_surface_destroy(ov->surface); ov->surface = NULL; }
+    shm_buf_destroy(&ov->bufs[0]);
+    shm_buf_destroy(&ov->bufs[1]);
+    ov->configured = false;
+}
+
+static void overlay_set_scale(Overlay *ov, double sc) {
+    ov->scale = clamp_d(sc, 0.15, 3.5);
+    ov->surf_w = clamp_i((int)lround((double)stream_anim_width(ov->anim) * ov->scale), 24, 2400);
+    ov->surf_h = clamp_i((int)lround((double)stream_anim_height(ov->anim) * ov->scale), 24, 2400);
+    ov->need_redraw = true;
+    overlay_commit(ov);
+    schedule_save(ov->d);
+}
+
+static void overlay_center(Overlay *ov) {
+    Daemon *d = ov->d;
+    ov->x = ov->surf_w < d->screen_w ? (d->screen_w - ov->surf_w) / 2 : 0;
+    ov->y = ov->surf_h < d->screen_h ? (d->screen_h - ov->surf_h) / 2 : 0;
+    overlay_commit(ov);
+    schedule_save(d);
+}
+
+/* ---- Native Cairo/Pango Right-Click Context Menu (xdg_popup) ---- */
+static void add_hit(PopupMenu *m, MenuAct act, int x, int y, int w, int h,
+                    double val, const char *label, bool destructive, bool active) {
+    if (m->hit_count >= MAX_MENU_HITS) return;
+    MenuHit *ht = &m->hits[m->hit_count++];
+    ht->act = act;
+    ht->x = x; ht->y = y; ht->w = w; ht->h = h;
+    ht->val = val;
+    ht->label = label;
+    ht->destructive = destructive;
+    ht->active = active;
+}
+
+static void build_menu_layout(PopupMenu *m) {
+    Overlay *ov = m->owner;
+    m->hit_count = 0;
+    int y = MENU_PAD + 4;
+    y += 30; /* header + accent bar */
+    y += 8;  /* sep */
+
+    if (stream_anim_is_animated(ov->anim)) {
+        add_hit(m, MACT_PAUSE, 8, y, MENU_W - 16, 29, 0,
+                ov->paused ? "▶   Retomar GIF" : "⏸   Pausar GIF", false, ov->paused);
+        y += 31;
+    }
+    add_hit(m, MACT_LOCK, 8, y, MENU_W - 16, 29, 0,
+            ov->locked ? "🔓   Destravar posição" : "🔒   Travar posição", false, ov->locked);
+    y += 31;
+    add_hit(m, MACT_ONTOP, 8, y, MENU_W - 16, 29, 0,
+            ov->d->settings.always_on_top ? "📌   Sobrepor tudo (ativo)" : "🖥   Apenas área de trabalho", false, ov->d->settings.always_on_top);
+    y += 38; /* item + sep */
+
+    /* Size slider */
+    add_hit(m, MACT_SCALE_RESET, MENU_W - 58, y - 2, 46, 19, 1.0, "100%", false, false);
+    y += 18;
+    add_hit(m, MACT_SCALE_SLIDER, 12, y, MENU_W - 24, 22, 0, "Tamanho", false, false);
+    y += 28;
+
+    /* Opacity slider */
+    y += 18;
+    add_hit(m, MACT_OPACITY_SLIDER, 12, y, MENU_W - 24, 22, 0, "Opacidade", false, false);
+    y += 28;
+
+    /* Speed chips */
+    if (stream_anim_is_animated(ov->anim)) {
+        y += 18;
+        const char *lbls[] = { "0.5x", "1x", "1.5x", "2x" };
+        const double vals[] = { 0.5, 1.0, 1.5, 2.0 };
+        int cw = (MENU_W - 24 - 12) / 4;
+        for (int i = 0; i < 4; i++) {
+            add_hit(m, MACT_SPEED, 12 + i * (cw + 4), y, cw, 25, vals[i],
+                    lbls[i], false, fabs(ov->speed - vals[i]) < 0.08);
+        }
+        y += 33;
+    }
+
+    y += 8; /* sep */
+    add_hit(m, MACT_FLIP, 8, y, MENU_W - 16, 29, 0,
+            ov->flip_x ? "⇄   Desfazer espelho" : "⇄   Espelhar horizontal", false, ov->flip_x);
+    y += 31;
+    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 29, 0, "⌖   Centralizar na tela", false, false);
+    y += 38;
+
+    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 29, 0, "📁   Substituir (local)...", false, false);
+    y += 31;
+    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 29, 0, "🌐   Substituir (online)...", false, false);
+    y += 31;
+    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 29, 0, "⚙   Abrir launcher", false, false);
+    y += 38;
+
+    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 29, 0, "✕   Remover da tela", true, false);
+    y += 31 + MENU_PAD;
+
+    m->width = MENU_W;
+    m->height = y;
+}
+
+static void rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r) {
+    double d = M_PI / 180.0;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -90 * d, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, 90 * d);
+    cairo_arc(cr, x + r, y + h - r, r, 90 * d, 180 * d);
+    cairo_arc(cr, x + r, y + r, r, 180 * d, 270 * d);
+    cairo_close_path(cr);
+}
+
+static void draw_text(cairo_t *cr, PangoFontDescription *fd, const char *txt,
+                      double x, double y, double max_w, bool bold, bool right_align) {
+    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+    PangoLayout *lo = pango_cairo_create_layout(cr);
+    pango_layout_set_font_description(lo, fd);
+    pango_layout_set_text(lo, txt ? txt : "", -1);
+    pango_layout_set_ellipsize(lo, PANGO_ELLIPSIZE_END);
+    if (max_w > 0) pango_layout_set_width(lo, (int)(max_w * PANGO_SCALE));
+    int tw = 0, th = 0;
+    pango_layout_get_pixel_size(lo, &tw, &th);
+    double dx = right_align ? (x - tw) : x;
+    cairo_move_to(cr, dx, y);
+    pango_cairo_show_layout(cr, lo);
+    g_object_unref(lo);
+}
+
+static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm) {
+    norm = clamp_d(norm, 0.0, 1.0);
+    double cy = y + h * 0.5;
+    double tx = x + 6;
+    double tw = w - 12;
+    /* track bg */
+    rounded_rect(cr, tx, cy - 2.5, tw, 5.0, 2.5);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
+    cairo_fill(cr);
+    /* highlight */
+    double fw = tw * norm;
+    if (fw > 1.0) {
+        rounded_rect(cr, tx, cy - 2.5, fw, 5.0, 2.5);
+        cairo_set_source_rgba(cr, 0.184, 0.702, 0.655, 1.0); /* #2fb3a7 */
+        cairo_fill(cr);
+    }
+    /* knob */
+    double kx = tx + fw;
+    cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 0.310, 0.820, 0.773, 1.0); /* #4fd1c5 */
+    cairo_fill(cr);
+    cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 0.04, 0.08, 0.09, 0.8);
+    cairo_set_line_width(cr, 1.2);
+    cairo_stroke(cr);
+}
+
+static void menu_render(Daemon *d) {
+    PopupMenu *m = &d->menu;
+    if (!m->open || !m->surface || !m->owner) return;
+    Overlay *ov = m->owner;
+
+    if (!m->buf.wl_buf || m->buf.width != m->width || m->buf.height != m->height) {
+        if (!shm_buf_alloc(d->shm, &m->buf, m->width, m->height)) return;
+    }
+
+    cairo_surface_t *cs = cairo_image_surface_create_for_data(
+        (unsigned char *)m->buf.data, CAIRO_FORMAT_ARGB32, m->width, m->height, m->buf.stride);
+    cairo_t *cr = cairo_create(cs);
+
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+
+    /* Background card (#121622) with crisp border + subtle pink-to-teal top bar */
+    rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 14.0);
+    cairo_set_source_rgba(cr, 0.071, 0.086, 0.133, 0.98);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.31, 0.36, 0.50, 0.45);
+    cairo_set_line_width(cr, 1.0);
+    cairo_stroke(cr);
+
+    cairo_pattern_t *grad = cairo_pattern_create_linear(14, 0, m->width - 14, 0);
+    cairo_pattern_add_color_stop_rgba(grad, 0.0, 1.0, 0.463, 0.722, 0.95); /* #ff76b8 */
+    cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.310, 0.820, 0.773, 0.95); /* #4fd1c5 */
+    rounded_rect(cr, 14, 1.5, m->width - 28, 2.5, 1.25);
+    cairo_set_source(cr, grad);
+    cairo_fill(cr);
+    cairo_pattern_destroy(grad);
+
+    PangoFontDescription *fd = pango_font_description_from_string("Sans 10");
+    PangoFontDescription *fd_sm = pango_font_description_from_string("Sans 9");
+
+    /* Header */
+    cairo_set_source_rgba(cr, 0.95, 0.96, 0.99, 1.0);
+    draw_text(cr, fd, ov->name, 14, MENU_PAD + 9, m->width - 78, true, false);
+
+    char pct[24];
+    snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
+    rounded_rect(cr, m->width - 58, MENU_PAD + 7, 44, 20, 10.0);
+    cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 0.18);
+    cairo_fill(cr);
+    cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+    draw_text(cr, fd_sm, pct, m->width - 19, MENU_PAD + 9, 42, true, true);
+
+    /* Separators helper positions */
+    int sep_y = MENU_PAD + 35;
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
+    cairo_rectangle(cr, 12, sep_y, m->width - 24, 1);
+    cairo_fill(cr);
+
+    /* Draw hits */
+    for (int i = 0; i < m->hit_count; i++) {
+        MenuHit *ht = &m->hits[i];
+        bool hov = (i == m->hover_idx);
+
+        if (ht->act == MACT_SCALE_SLIDER) {
+            cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
+            draw_text(cr, fd_sm, "Tamanho", 14, ht->y - 16, 120, false, false);
+            draw_slider(cr, ht->x, ht->y, ht->w, ht->h, (ov->scale - 0.15) / (3.5 - 0.15));
+            continue;
+        }
+        if (ht->act == MACT_OPACITY_SLIDER) {
+            char ol[32];
+            snprintf(ol, sizeof(ol), "Opacidade  %d%%", (int)lround(ov->opacity * 100.0));
+            cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
+            draw_text(cr, fd_sm, ol, 14, ht->y - 16, 150, false, false);
+            draw_slider(cr, ht->x, ht->y, ht->w, ht->h, (ov->opacity - 0.15) / (1.0 - 0.15));
+            continue;
+        }
+        if (ht->act == MACT_SCALE_RESET) {
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 6);
+            cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.16 : 0.07);
+            cairo_fill(cr);
+            cairo_set_source_rgba(cr, 0.82, 0.85, 0.92, 0.95);
+            draw_text(cr, fd_sm, ht->label, ht->x + ht->w - 7, ht->y + 2, 44, false, true);
+            continue;
+        }
+        if (ht->act == MACT_SPEED) {
+            if (ht->val < 0.6) {
+                cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
+                draw_text(cr, fd_sm, "Velocidade", 14, ht->y - 16, 120, false, false);
+            }
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8);
+            if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 0.24);
+            else cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.13 : 0.05);
+            cairo_fill(cr);
+            if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+            else cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.92);
+            /* True center alignment */
+            pango_font_description_set_weight(fd_sm, ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+            PangoLayout *lo = pango_cairo_create_layout(cr);
+            pango_layout_set_font_description(lo, fd_sm);
+            pango_layout_set_text(lo, ht->label, -1);
+            int tw = 0, th = 0;
+            pango_layout_get_pixel_size(lo, &tw, &th);
+            cairo_move_to(cr, ht->x + (ht->w - tw) * 0.5, ht->y + (ht->h - th) * 0.5);
+            pango_cairo_show_layout(cr, lo);
+            g_object_unref(lo);
+            continue;
+        }
+
+        if (hov || ht->active) {
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8);
+            if (ht->destructive) cairo_set_source_rgba(cr, 0.92, 0.32, 0.34, 0.24);
+            else if (ht->active && !hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.10);
+            else cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
+            cairo_fill(cr);
+        }
+        if (ht->destructive) cairo_set_source_rgba(cr, 0.99, 0.47, 0.47, 1.0);
+        else if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+        else cairo_set_source_rgba(cr, 0.93, 0.95, 0.98, 0.96);
+        draw_text(cr, fd, ht->label, ht->x + 11, ht->y + 6, ht->w - 18, ht->active, false);
+
+        if (ht->act == MACT_ONTOP || ht->act == MACT_CENTER || ht->act == MACT_OPEN_LAUNCHER) {
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
+            cairo_rectangle(cr, 12, ht->y + ht->h + 4, m->width - 24, 1);
+            cairo_fill(cr);
+        }
+    }
+
+    pango_font_description_free(fd);
+    pango_font_description_free(fd_sm);
+    cairo_destroy(cr);
+    cairo_surface_destroy(cs);
+
+    wl_surface_attach(m->surface, m->buf.wl_buf, 0, 0);
+    wl_surface_damage_buffer(m->surface, 0, 0, m->width, m->height);
+    wl_surface_commit(m->surface);
+}
+
+static void on_popup_configure(void *data, struct xdg_popup *p, int32_t x, int32_t y, int32_t w, int32_t h) {
+    (void)p; (void)x; (void)y; (void)w; (void)h;
+    (void)data;
+}
+static void on_popup_done(void *data, struct xdg_popup *p) {
+    (void)p;
+    menu_close((Daemon *)data);
+}
+static void on_popup_repositioned(void *data, struct xdg_popup *p, uint32_t tok) {
+    (void)data; (void)p; (void)tok;
+}
+static const struct xdg_popup_listener popup_listener = {
+    .configure = on_popup_configure,
+    .popup_done = on_popup_done,
+    .repositioned = on_popup_repositioned
+};
+
+static void on_xdg_surf_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
+    Daemon *d = (Daemon *)data;
+    xdg_surface_ack_configure(xs, serial);
+    menu_render(d);
+}
+static const struct xdg_surface_listener xdg_surf_listener = {
+    .configure = on_xdg_surf_configure
+};
+
+static void menu_close(Daemon *d) {
+    PopupMenu *m = &d->menu;
+    if (!m->open) return;
+    m->open = false;
+    m->owner = NULL;
+    m->dragging_slider = -1;
+    m->hover_idx = -1;
+    if (m->popup) { xdg_popup_destroy(m->popup); m->popup = NULL; }
+    if (m->xdg_surface) { xdg_surface_destroy(m->xdg_surface); m->xdg_surface = NULL; }
+    if (m->surface) { wl_surface_destroy(m->surface); m->surface = NULL; }
+    shm_buf_destroy(&m->buf);
+    d->ptr_on_menu = false;
+}
+
+static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
+    menu_close(d);
+    if (!d->wm_base || !ov || !ov->layer_surface) return;
+
+    PopupMenu *m = &d->menu;
+    m->owner = ov;
+    m->open = true;
+    m->hover_idx = -1;
+    m->dragging_slider = -1;
+    build_menu_layout(m);
+
+    struct xdg_positioner *pos = xdg_wm_base_create_positioner(d->wm_base);
+    xdg_positioner_set_size(pos, m->width, m->height);
+    xdg_positioner_set_anchor_rect(pos, px, py, 1, 1);
+    xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+    xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    xdg_positioner_set_constraint_adjustment(pos,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y);
+
+    m->surface = wl_compositor_create_surface(d->compositor);
+    m->xdg_surface = xdg_wm_base_get_xdg_surface(d->wm_base, m->surface);
+    xdg_surface_add_listener(m->xdg_surface, &xdg_surf_listener, d);
+    m->popup = xdg_surface_get_popup(m->xdg_surface, NULL, pos);
+    xdg_popup_add_listener(m->popup, &popup_listener, d);
+    zwlr_layer_surface_v1_get_popup(ov->layer_surface, m->popup);
+    if (d->seat) xdg_popup_grab(m->popup, d->seat, d->last_enter_serial);
+    xdg_positioner_destroy(pos);
+
+    wl_surface_commit(m->surface);
+}
+
+static void menu_apply_slider(Daemon *d, double mx) {
+    PopupMenu *m = &d->menu;
+    if (!m->open || !m->owner || m->dragging_slider < 0) return;
+    double norm = clamp_d((mx - 18.0) / (double)(MENU_W - 36), 0.0, 1.0);
+    Overlay *ov = m->owner;
+    if (m->dragging_slider == 0) {
+        overlay_set_scale(ov, 0.15 + norm * (3.5 - 0.15));
+    } else if (m->dragging_slider == 1) {
+        ov->opacity = 0.15 + norm * (1.0 - 0.15);
+        ov->need_redraw = true;
+        overlay_commit(ov);
+        schedule_save(d);
+    }
+    menu_render(d);
+}
+
+static void menu_handle_click(Daemon *d, double mx, double my) {
+    PopupMenu *m = &d->menu;
+    if (!m->open || !m->owner) return;
+    Overlay *ov = m->owner;
+    for (int i = 0; i < m->hit_count; i++) {
+        MenuHit *ht = &m->hits[i];
+        if (mx < ht->x || mx > ht->x + ht->w || my < ht->y || my > ht->y + ht->h) continue;
+        switch (ht->act) {
+            case MACT_SCALE_SLIDER:
+                m->dragging_slider = 0;
+                menu_apply_slider(d, mx);
+                return;
+            case MACT_OPACITY_SLIDER:
+                m->dragging_slider = 1;
+                menu_apply_slider(d, mx);
+                return;
+            case MACT_PAUSE:
+                ov->paused = !ov->paused;
+                ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(ov->anim) / ov->speed);
+                schedule_save(d);
+                daemon_broadcast_state(d);
+                menu_close(d);
+                return;
+            case MACT_LOCK:
+                ov->locked = !ov->locked;
+                schedule_save(d);
+                daemon_broadcast_state(d);
+                menu_close(d);
+                return;
+            case MACT_ONTOP:
+                d->settings.always_on_top = !d->settings.always_on_top;
+                for (int k = 0; k < d->overlay_count; k++) {
+                    Overlay *o = d->overlays[k];
+                    if (o->layer_surface) {
+                        zwlr_layer_surface_v1_set_layer(o->layer_surface,
+                            d->settings.always_on_top ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM);
+                        wl_surface_commit(o->surface);
+                    }
+                }
+                schedule_save(d);
+                daemon_broadcast_state(d);
+                menu_close(d);
+                return;
+            case MACT_SCALE_RESET:
+                overlay_set_scale(ov, 1.0);
+                daemon_broadcast_state(d);
+                menu_render(d);
+                return;
+            case MACT_SPEED:
+                ov->speed = clamp_d(ht->val, 0.25, 3.0);
+                schedule_save(d);
+                daemon_broadcast_state(d);
+                menu_close(d);
+                return;
+            case MACT_FLIP:
+                ov->flip_x = !ov->flip_x;
+                ov->need_redraw = true;
+                overlay_commit(ov);
+                schedule_save(d);
+                menu_close(d);
+                return;
+            case MACT_CENTER:
+                overlay_center(ov);
+                menu_close(d);
+                return;
+            case MACT_REPLACE_LOCAL: {
+                char *id = xstrdup(ov->id);
+                menu_close(d);
+                spawn_launcher(d, "--replace-local", id);
+                free(id);
+                return;
+            }
+            case MACT_REPLACE_ONLINE: {
+                char *id = xstrdup(ov->id);
+                menu_close(d);
+                spawn_launcher(d, "--replace-online", id);
+                free(id);
+                return;
+            }
+            case MACT_OPEN_LAUNCHER:
+                menu_close(d);
+                spawn_launcher(d, NULL, NULL);
+                return;
+            case MACT_REMOVE: {
+                Overlay *rem = ov;
+                menu_close(d);
+                overlay_remove(d, rem);
+                return;
+            }
+            default: break;
+        }
+    }
+}
+
+/* ---- Wayland Pointer & Keyboard ---- */
+static void set_cursor(Daemon *d, const char *name, uint32_t serial) {
+    if (!d->pointer || !d->cursor_theme || !d->cursor_surface) return;
+    struct wl_cursor *cur = wl_cursor_theme_get_cursor(d->cursor_theme, name);
+    if (!cur || cur->image_count == 0) return;
+    struct wl_cursor_image *img = cur->images[0];
+    struct wl_buffer *buf = wl_cursor_image_get_buffer(img);
+    wl_pointer_set_cursor(d->pointer, serial, d->cursor_surface, (int32_t)img->hotspot_x, (int32_t)img->hotspot_y);
+    wl_surface_attach(d->cursor_surface, buf, 0, 0);
+    wl_surface_damage(d->cursor_surface, 0, 0, (int32_t)img->width, (int32_t)img->height);
+    wl_surface_commit(d->cursor_surface);
+}
+
+static Overlay *overlay_for_surface(Daemon *d, struct wl_surface *s) {
+    for (int i = 0; i < d->overlay_count; i++) {
+        if (d->overlays[i]->surface == s) return d->overlays[i];
+    }
+    return NULL;
+}
+
+static void on_ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
+                         struct wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy) {
+    (void)ptr;
+    Daemon *d = (Daemon *)data;
+    d->last_enter_serial = serial;
+    d->ptr_sx = wl_fixed_to_double(sx);
+    d->ptr_sy = wl_fixed_to_double(sy);
+    if (d->menu.open && surf == d->menu.surface) {
+        d->ptr_on_menu = true;
+        d->ptr_overlay = NULL;
+        set_cursor(d, "left_ptr", serial);
+    } else {
+        d->ptr_on_menu = false;
+        d->ptr_overlay = overlay_for_surface(d, surf);
+        if (d->ptr_overlay) set_cursor(d, d->ptr_overlay->locked ? "left_ptr" : "grab", serial);
+    }
+}
+
+static void on_ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial, struct wl_surface *surf) {
+    (void)ptr; (void)serial;
+    Daemon *d = (Daemon *)data;
+    if (d->menu.open && surf == d->menu.surface) {
+        d->ptr_on_menu = false;
+        if (d->menu.hover_idx != -1) { d->menu.hover_idx = -1; menu_render(d); }
+    } else if (d->ptr_overlay && d->ptr_overlay->surface == surf && !d->dragging) {
+        d->ptr_overlay = NULL;
+    }
+}
+
+static void on_ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
+    (void)ptr; (void)time;
+    Daemon *d = (Daemon *)data;
+    double mx = wl_fixed_to_double(sx);
+    double my = wl_fixed_to_double(sy);
+    d->ptr_sx = mx;
+    d->ptr_sy = my;
+
+    if (d->menu.open && d->ptr_on_menu) {
+        if (d->menu.dragging_slider >= 0) {
+            menu_apply_slider(d, mx);
+            return;
+        }
+        int hov = -1;
+        for (int i = 0; i < d->menu.hit_count; i++) {
+            MenuHit *ht = &d->menu.hits[i];
+            if (mx >= ht->x && mx <= ht->x + ht->w && my >= ht->y && my <= ht->y + ht->h) {
+                hov = i;
+                break;
+            }
+        }
+        if (hov != d->menu.hover_idx) {
+            d->menu.hover_idx = hov;
+            menu_render(d);
+        }
+        return;
+    }
+
+    if (d->dragging && d->drag_item) {
+        if (d->drag_use_hypr) {
+            if (d->drag_item->frame_cb) {
+                d->drag_pending_commit = true;
+            } else {
+                apply_drag_position(d);
+            }
+        } else {
+            int dx = (int)lround(mx - d->drag_anchor_sx);
+            int dy = (int)lround(my - d->drag_anchor_sy);
+            if (dx != 0 || dy != 0) {
+                Overlay *ov = d->drag_item;
+                ov->x = clamp_i(ov->x + dx, -ov->surf_w + 24, d->screen_w - 24);
+                ov->y = clamp_i(ov->y + dy, -ov->surf_h + 24, d->screen_h - 24);
+                zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+                wl_surface_commit(ov->surface);
+            }
+        }
+    }
+}
+
+static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
+                          uint32_t time, uint32_t button, uint32_t state) {
+    (void)ptr; (void)time;
+    Daemon *d = (Daemon *)data;
+    d->last_enter_serial = serial;
+
+    if (d->menu.open) {
+        if (d->ptr_on_menu) {
+            if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED) {
+                menu_handle_click(d, d->ptr_sx, d->ptr_sy);
+            } else if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED) {
+                if (d->menu.dragging_slider >= 0) {
+                    d->menu.dragging_slider = -1;
+                    daemon_broadcast_state(d);
+                }
+            }
+        } else if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+            menu_close(d);
+        }
+        return;
+    }
+
+    if (button == BTN_RIGHT && state == WL_POINTER_BUTTON_STATE_PRESSED && d->ptr_overlay) {
+        menu_open(d, d->ptr_overlay, (int)d->ptr_sx, (int)d->ptr_sy);
+        return;
+    }
+
+    if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED && d->ptr_overlay && !d->ptr_overlay->locked) {
+        d->dragging = true;
+        d->drag_item = d->ptr_overlay;
+        d->drag_pending_commit = false;
+        d->drag_anchor_sx = d->ptr_sx;
+        d->drag_anchor_sy = d->ptr_sy;
+        int cx = 0, cy = 0;
+        if (hypr_get_cursor(&cx, &cy)) {
+            d->drag_use_hypr = true;
+            d->drag_grab_off_x = cx - d->drag_item->x;
+            d->drag_grab_off_y = cy - d->drag_item->y;
+        } else {
+            d->drag_use_hypr = false;
+        }
+        set_cursor(d, "grabbing", serial);
+        return;
+    }
+
+    if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_RELEASED && d->dragging) {
+        Overlay *ov = d->drag_item;
+        if (d->drag_use_hypr) apply_drag_position(d);
+        d->dragging = false;
+        d->drag_item = NULL;
+        d->drag_use_hypr = false;
+        d->drag_pending_commit = false;
+        if (ov) {
+            set_cursor(d, ov->locked ? "left_ptr" : "grab", serial);
+        }
+        schedule_save(d);
+    }
+}
+
+static void on_ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time, uint32_t axis, wl_fixed_t value) {
+    (void)ptr; (void)time;
+    Daemon *d = (Daemon *)data;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || !d->settings.scroll_resize) return;
+    if (d->ptr_on_menu || !d->ptr_overlay || d->ptr_overlay->locked) return;
+    double v = wl_fixed_to_double(value);
+    if (fabs(v) < 0.01) return;
+    double f = (v < 0) ? 1.07 : (1.0 / 1.07);
+    overlay_set_scale(d->ptr_overlay, d->ptr_overlay->scale * f);
+    daemon_broadcast_state(d);
+}
+
+static void on_ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+static void on_ptr_axis_src(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
+static void on_ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
+static void on_ptr_axis_disc(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
+static const struct wl_pointer_listener ptr_listener = {
+    .enter = on_ptr_enter,
+    .leave = on_ptr_leave,
+    .motion = on_ptr_motion,
+    .button = on_ptr_button,
+    .axis = on_ptr_axis,
+    .frame = on_ptr_frame,
+    .axis_source = on_ptr_axis_src,
+    .axis_stop = on_ptr_axis_stop,
+    .axis_discrete = on_ptr_axis_disc
+};
+
+static void on_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
+    Daemon *d = (Daemon *)data;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !d->pointer) {
+        d->pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(d->pointer, &ptr_listener, d);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && d->pointer) {
+        wl_pointer_destroy(d->pointer);
+        d->pointer = NULL;
+    }
+}
+static void on_seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
+static const struct wl_seat_listener seat_listener = { .capabilities = on_seat_caps, .name = on_seat_name };
+
+static void on_wm_ping(void *data, struct xdg_wm_base *wm, uint32_t serial) {
+    (void)data;
+    xdg_wm_base_pong(wm, serial);
+}
+static const struct xdg_wm_base_listener wm_listener = { .ping = on_wm_ping };
+
+static void on_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph,
+                        int32_t sub, const char *mk, const char *md, int32_t tr) {
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sub; (void)mk; (void)md; (void)tr;
+}
+static void on_out_mode(void *data, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t ref) {
+    (void)o; (void)ref;
+    Daemon *d = (Daemon *)data;
+    if ((flags & WL_OUTPUT_MODE_CURRENT) && w > 0 && h > 0) {
+        d->screen_w = w;
+        d->screen_h = h;
+    }
+}
+static void on_out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+static void on_out_scale(void *d, struct wl_output *o, int32_t s) { (void)d; (void)o; (void)s; }
+static const struct wl_output_listener out_listener = {
+    .geometry = on_out_geom, .mode = on_out_mode, .done = on_out_done, .scale = on_out_scale
+};
+
+static void on_reg_global(void *data, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
+    Daemon *d = (Daemon *)data;
+    if (strcmp(iface, wl_compositor_interface.name) == 0) {
+        d->compositor = wl_registry_bind(reg, name, &wl_compositor_interface, ver < 4 ? ver : 4);
+    } else if (strcmp(iface, wl_shm_interface.name) == 0) {
+        d->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+    } else if (strcmp(iface, wl_seat_interface.name) == 0) {
+        d->seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5);
+        wl_seat_add_listener(d->seat, &seat_listener, d);
+    } else if (strcmp(iface, xdg_wm_base_interface.name) == 0) {
+        d->wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, ver < 2 ? ver : 2);
+        xdg_wm_base_add_listener(d->wm_base, &wm_listener, d);
+    } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+        d->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
+    } else if (strcmp(iface, wl_output_interface.name) == 0 && !d->output) {
+        d->output = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3);
+        wl_output_add_listener(d->output, &out_listener, d);
+    }
+}
+static void on_reg_remove(void *d, struct wl_registry *r, uint32_t n) { (void)d; (void)r; (void)n; }
+static const struct wl_registry_listener reg_listener = { .global = on_reg_global, .global_remove = on_reg_remove };
+
+/* ---- Launcher Subprocess ---- */
+static void spawn_launcher(Daemon *d, const char *arg1, const char *arg2) {
+    /* Never silently return if already running: GtkApplication activates/raises the existing window! */
+    pid_t pid = fork();
+    if (pid == 0) {
+        setenv("GIFANIMA_SOCK", d->sock_path, 1);
+        setenv("GSK_RENDERER", "cairo", 1);
+        if (arg1 && arg2) execl(d->launcher_bin, d->launcher_bin, arg1, arg2, (char *)NULL);
+        else if (arg1) execl(d->launcher_bin, d->launcher_bin, arg1, (char *)NULL);
+        else execl(d->launcher_bin, d->launcher_bin, (char *)NULL);
+        _exit(127);
+    } else if (pid > 0 && d->launcher_pid == 0) {
+        d->launcher_pid = pid;
+    }
+}
+
+/* ---- Control Unix Socket IPC ---- */
+static bool ipc_send_existing(const char *sock_path, const char *cmd) {
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(sock_path) >= sizeof(a.sun_path)) { close(fd); return false; }
+    strcpy(a.sun_path, sock_path);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return false; }
+    (void)write(fd, cmd, strlen(cmd));
+    (void)write(fd, "\n", 1);
+    close(fd);
+    return true;
+}
+
+static void daemon_broadcast_state(Daemon *d) {
+    for (int i = 0; i < d->client_count; i++) {
+        (void)write(d->clients[i], "CHANGED\n", 8);
+    }
+}
+
+static void handle_ipc_line(Daemon *d, const char *line) {
+    if (strcmp(line, "SHOW") == 0) {
+        spawn_launcher(d, NULL, NULL);
+    } else if (strcmp(line, "QUIT") == 0) {
+        d->running = false;
+    } else if (strcmp(line, "RELOAD_SETTINGS") == 0) {
+        reload_settings_only(d);
+    } else if (strcmp(line, "PAUSE_ALL") == 0) {
+        d->all_paused = !d->all_paused;
+        sd_tray_refresh(d->tray);
+        daemon_broadcast_state(d);
+    } else if (strcmp(line, "HIDE_ALL") == 0) {
+        d->all_hidden = !d->all_hidden;
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (d->all_hidden) overlay_destroy_wl(d->overlays[i]);
+            else overlay_create_wl(d->overlays[i]);
+        }
+        sd_tray_refresh(d->tray);
+        daemon_broadcast_state(d);
+    } else if (strcmp(line, "CENTER_ALL") == 0) {
+        for (int i = 0; i < d->overlay_count; i++) overlay_center(d->overlays[i]);
+    } else if (strcmp(line, "CLEAR_ALL") == 0) {
+        while (d->overlay_count > 0) overlay_free(d->overlays[--d->overlay_count]);
+        d->all_hidden = false; d->all_paused = false;
+        schedule_save(d);
+        sd_tray_refresh(d->tray);
+        daemon_broadcast_state(d);
+    } else if (strncmp(line, "ADD ", 4) == 0) {
+        char buf[1536];
+        snprintf(buf, sizeof(buf), "%s", line + 4);
+        char *p_path = buf;
+        char *p_name = strchr(p_path, '|');
+        char *p_src = NULL, *p_pix = NULL;
+        if (p_name) { *p_name++ = '\0'; p_src = strchr(p_name, '|'); }
+        if (p_src)  { *p_src++ = '\0';  p_pix = strchr(p_src, '|'); }
+        if (p_pix)  { *p_pix++ = '\0'; }
+        Overlay *ov = overlay_add(d, p_path, p_name, p_src, p_pix && atoi(p_pix) != 0, NULL);
+        if (ov) {
+            overlay_create_wl(ov);
+            schedule_save(d);
+            sd_tray_refresh(d->tray);
+            daemon_broadcast_state(d);
+        }
+    } else if (strncmp(line, "REPLACE ", 8) == 0) {
+        char buf[1536];
+        snprintf(buf, sizeof(buf), "%s", line + 8);
+        char *p_id = buf;
+        char *p_path = strchr(p_id, '|');
+        if (!p_path) return;
+        *p_path++ = '\0';
+        char *p_name = strchr(p_path, '|');
+        char *p_src = NULL, *p_pix = NULL;
+        if (p_name) { *p_name++ = '\0'; p_src = strchr(p_name, '|'); }
+        if (p_src)  { *p_src++ = '\0';  p_pix = strchr(p_src, '|'); }
+        if (p_pix)  { *p_pix++ = '\0'; }
+        Overlay *ov = overlay_find(d, p_id);
+        if (ov) {
+            char err[160] = {0};
+            StreamAnim *sa = stream_anim_open(p_path, 560, err, sizeof(err));
+            if (sa) {
+                stream_anim_free(ov->anim);
+                ov->anim = sa;
+                free(ov->path); ov->path = xstrdup(p_path);
+                if (p_name && p_name[0]) { free(ov->name); ov->name = xstrdup(p_name); }
+                if (p_src && p_src[0])   { free(ov->source); ov->source = xstrdup(p_src); }
+                if (p_pix) ov->pixel_art = (atoi(p_pix) != 0);
+                ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
+                ov->surf_h = clamp_i((int)lround((double)stream_anim_height(sa) * ov->scale), 24, 2400);
+                ov->need_redraw = true;
+                overlay_commit(ov);
+                schedule_save(d);
+                daemon_broadcast_state(d);
+            }
+        }
+    } else if (strncmp(line, "REMOVE ", 7) == 0) {
+        Overlay *ov = overlay_find(d, line + 7);
+        if (ov) overlay_remove(d, ov);
+    } else if (strncmp(line, "PAUSE ", 6) == 0) {
+        char id[96] = {0}; int v = 0;
+        if (sscanf(line + 6, "%95s %d", id, &v) == 2) {
+            Overlay *ov = overlay_find(d, id);
+            if (ov) { ov->paused = (v != 0); schedule_save(d); daemon_broadcast_state(d); }
+        }
+    } else if (strncmp(line, "LOCK ", 5) == 0) {
+        char id[96] = {0}; int v = 0;
+        if (sscanf(line + 5, "%95s %d", id, &v) == 2) {
+            Overlay *ov = overlay_find(d, id);
+            if (ov) { ov->locked = (v != 0); schedule_save(d); daemon_broadcast_state(d); }
+        }
+    } else if (strncmp(line, "VISIBLE ", 8) == 0) {
+        char id[96] = {0}; int v = 0;
+        if (sscanf(line + 8, "%95s %d", id, &v) == 2) {
+            Overlay *ov = overlay_find(d, id);
+            if (ov) {
+                ov->visible = (v != 0);
+                if (ov->visible) overlay_create_wl(ov);
+                else overlay_destroy_wl(ov);
+                schedule_save(d);
+                daemon_broadcast_state(d);
+            }
+        }
+    } else if (strncmp(line, "SCALE ", 6) == 0) {
+        char id[96] = {0}; double v = 1.0;
+        if (sscanf(line + 6, "%95s %lf", id, &v) == 2) {
+            Overlay *ov = overlay_find(d, id);
+            if (ov) overlay_set_scale(ov, v);
+        }
+    } else if (strncmp(line, "CENTER ", 7) == 0) {
+        Overlay *ov = overlay_find(d, line + 7);
+        if (ov) overlay_center(ov);
+    }
+}
+
+/* ---- Tray Callbacks ---- */
+static void tray_open_cb(void *c) { spawn_launcher((Daemon *)c, NULL, NULL); }
+static void tray_pause_cb(void *c) { handle_ipc_line((Daemon *)c, "PAUSE_ALL"); }
+static void tray_hide_cb(void *c)  { handle_ipc_line((Daemon *)c, "HIDE_ALL"); }
+static void tray_center_cb(void *c){ handle_ipc_line((Daemon *)c, "CENTER_ALL"); }
+static void tray_quit_cb(void *c)  { ((Daemon *)c)->running = false; }
+static bool tray_get_paused(void *c) { return ((Daemon *)c)->all_paused; }
+static bool tray_get_hidden(void *c) { return ((Daemon *)c)->all_hidden; }
+static int  tray_get_count(void *c)  { return ((Daemon *)c)->overlay_count; }
+
+static volatile sig_atomic_t g_stop_sig = 0;
+static void on_sig(int sig) { (void)sig; g_stop_sig = 1; }
+
+int main(int argc, char **argv) {
+    bool opt_minimized = false;
+    const char *opt_add = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--minimized") == 0 || strcmp(argv[i], "-m") == 0) opt_minimized = true;
+        else if ((strcmp(argv[i], "--add") == 0 || strcmp(argv[i], "-a") == 0) && i + 1 < argc) opt_add = argv[++i];
+        else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("gifanima 2.0 (Ultra-low RAM Wayland overlay daemon)\n"
+                   "  --minimized, -m   Iniciar apenas na bandeja do sistema\n"
+                   "  --add ARQUIVO     Adicionar um GIF ou PNG/APNG à tela\n");
+            return 0;
+        }
+    }
+
+    Daemon d;
+    memset(&d, 0, sizeof(d));
+    d.running = true;
+    d.listen_fd = -1;
+    d.menu.hover_idx = -1;
+    d.menu.dragging_slider = -1;
+    init_paths(&d);
+
+    /* Single-instance check */
+    char probe_cmd[1200];
+    if (opt_add && opt_add[0]) snprintf(probe_cmd, sizeof(probe_cmd), "ADD %s||local|0", opt_add);
+    else snprintf(probe_cmd, sizeof(probe_cmd), "%s", opt_minimized ? "PING" : "SHOW");
+    if (ipc_send_existing(d.sock_path, probe_cmd)) {
+        return 0;
+    }
+
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+    signal(SIGPIPE, SIG_IGN);
+
+    /* Connect Wayland */
+    d.display = wl_display_connect(NULL);
+    if (!d.display) {
+        fprintf(stderr, "gifanima: não foi possível conectar ao servidor Wayland.\n");
+        return 1;
+    }
+    d.registry = wl_display_get_registry(d.display);
+    wl_registry_add_listener(d.registry, &reg_listener, &d);
+    wl_display_roundtrip(d.display);
+    wl_display_roundtrip(d.display);
+
+    if (!d.compositor || !d.shm || !d.layer_shell) {
+        fprintf(stderr, "gifanima: compositor Wayland precisa suportar wlr-layer-shell.\n");
+        return 1;
+    }
+
+    d.cursor_theme = wl_cursor_theme_load(NULL, 24, d.shm);
+    d.cursor_surface = wl_compositor_create_surface(d.compositor);
+
+    /* Control socket */
+    unlink(d.sock_path);
+    d.listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (d.listen_fd >= 0) {
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof(a));
+        a.sun_family = AF_UNIX;
+        strcpy(a.sun_path, d.sock_path);
+        if (bind(d.listen_fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+            listen(d.listen_fd, 8);
+        } else {
+            close(d.listen_fd);
+            d.listen_fd = -1;
+        }
+    }
+
+    /* Load config & spawn overlays */
+    load_config(&d);
+    if (opt_add && opt_add[0]) {
+        overlay_add(&d, opt_add, NULL, "local", false, NULL);
+        save_config(&d);
+    }
+    for (int i = 0; i < d.overlay_count; i++) overlay_create_wl(d.overlays[i]);
+    /* On reboot in Desktop mode, desktop widgets (e.g. ryoku-widgets) may map AFTER us on LAYER_BOTTOM
+     * and swallow pointer events. Re-create surfaces once after 5s so we sit cleanly above them. */
+    if (!d.settings.always_on_top && d.overlay_count > 0) {
+        d.restack_at_ms = now_ms() + 5000;
+    }
+
+    /* System tray (sd-bus, enabled by default) */
+    SdTrayCallbacks tcbs = {
+        .on_open_launcher = tray_open_cb,
+        .on_toggle_pause_all = tray_pause_cb,
+        .on_toggle_hide_all = tray_hide_cb,
+        .on_center_all = tray_center_cb,
+        .on_quit = tray_quit_cb,
+        .get_all_paused = tray_get_paused,
+        .get_all_hidden = tray_get_hidden,
+        .get_overlay_count = tray_get_count
+    };
+    d.tray = sd_tray_new(d.icon_path, d.assets_dir, &tcbs, &d);
+    sd_tray_set_enabled(d.tray, d.settings.tray_enabled);
+
+    /* Launch modern GTK4 UI on demand if not minimized */
+    if (!opt_minimized && !(d.settings.start_minimized && d.settings.tray_enabled)) {
+        spawn_launcher(&d, NULL, NULL);
+    }
+
+    int wl_fd = wl_display_get_fd(d.display);
+
+    /* Ultra-low CPU poll loop: sleeps until exact next animation frame! */
+    while (d.running && !g_stop_sig) {
+        /* Reap exited launcher/helper children cleanly (no zombies) */
+        for (;;) {
+            int st = 0;
+            pid_t wp = waitpid(-1, &st, WNOHANG);
+            if (wp <= 0) break;
+            if (wp == d.launcher_pid) {
+                d.launcher_pid = 0;
+                if (!d.settings.tray_enabled) {
+                    d.running = false;
+                    break;
+                }
+            }
+        }
+        if (!d.running) break;
+
+        uint64_t tnow = now_ms();
+        int timeout_ms = 2000;
+
+        if (d.restack_at_ms > 0) {
+            if (tnow >= d.restack_at_ms) {
+                d.restack_at_ms = 0;
+                if (!d.settings.always_on_top) {
+                    for (int i = 0; i < d.overlay_count; i++) {
+                        Overlay *ov = d.overlays[i];
+                        if (ov->visible && !d.all_hidden) {
+                            overlay_destroy_wl(ov);
+                            overlay_create_wl(ov);
+                        }
+                    }
+                }
+            } else {
+                int r = (int)(d.restack_at_ms - tnow);
+                if (r < timeout_ms) timeout_ms = r;
+            }
+        }
+
+        /* Advance frames due */
+        for (int i = 0; i < d.overlay_count; i++) {
+            Overlay *ov = d.overlays[i];
+            if (!ov->visible || d.all_hidden || ov->paused || d.all_paused || !stream_anim_is_animated(ov->anim))
+                continue;
+            if (tnow >= ov->next_frame_ms) {
+                if (stream_anim_step(ov->anim)) {
+                    ov->need_redraw = true;
+                    overlay_commit(ov);
+                }
+                uint32_t dms = stream_anim_delay_ms(ov->anim);
+                double spd = clamp_d(ov->speed, 0.25, 3.0);
+                uint64_t step = (uint64_t)clamp_d((double)dms / spd, 20.0, 5000.0);
+                ov->next_frame_ms = tnow + step;
+            }
+            int remain = (int)(ov->next_frame_ms - tnow);
+            if (remain < timeout_ms) timeout_ms = remain;
+        }
+
+        if (d.dirty_save) {
+            if (tnow >= d.save_deadline_ms) save_config(&d);
+            else {
+                int r = (int)(d.save_deadline_ms - tnow);
+                if (r < timeout_ms) timeout_ms = r;
+            }
+        }
+        if (timeout_ms < 5) timeout_ms = 5;
+
+        wl_display_flush(d.display);
+
+        struct pollfd fds[3 + MAX_CLIENTS];
+        int nfds = 0;
+        fds[nfds++] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
+        int tray_fd = sd_tray_get_fd(d.tray);
+        int tray_idx = -1;
+        if (tray_fd >= 0) { tray_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = tray_fd, .events = POLLIN }; }
+        int listen_idx = -1;
+        if (d.listen_fd >= 0) { listen_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = d.listen_fd, .events = POLLIN }; }
+        int cli_base = nfds;
+        for (int i = 0; i < d.client_count; i++) {
+            fds[nfds++] = (struct pollfd){ .fd = d.clients[i], .events = POLLIN };
+        }
+
+        int pr = poll(fds, (nfds_t)nfds, timeout_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            if (wl_display_dispatch(d.display) < 0) break;
+        }
+        if (tray_idx >= 0 && (fds[tray_idx].revents & POLLIN)) {
+            sd_tray_process(d.tray);
+        }
+        if (listen_idx >= 0 && (fds[listen_idx].revents & POLLIN)) {
+            int cfd = accept4(d.listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (cfd >= 0) {
+                if (d.client_count < MAX_CLIENTS) {
+                    d.client_len[d.client_count] = 0;
+                    d.clients[d.client_count++] = cfd;
+                } else {
+                    close(cfd);
+                }
+            }
+        }
+        for (int i = d.client_count - 1; i >= 0; i--) {
+            int idx = cli_base + i;
+            if (!(fds[idx].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+            char tmp[1024];
+            ssize_t n = read(d.clients[i], tmp, sizeof(tmp));
+            if (n <= 0) {
+                close(d.clients[i]);
+                for (int j = i; j + 1 < d.client_count; j++) {
+                    d.clients[j] = d.clients[j + 1];
+                    memcpy(d.client_buf[j], d.client_buf[j + 1], d.client_len[j + 1]);
+                    d.client_len[j] = d.client_len[j + 1];
+                }
+                d.client_count--;
+                continue;
+            }
+            for (ssize_t k = 0; k < n; k++) {
+                if (tmp[k] == '\n') {
+                    d.client_buf[i][d.client_len[i]] = '\0';
+                    if (d.client_len[i] > 0) handle_ipc_line(&d, d.client_buf[i]);
+                    d.client_len[i] = 0;
+                } else if (d.client_len[i] + 1 < sizeof(d.client_buf[i])) {
+                    d.client_buf[i][d.client_len[i]++] = tmp[k];
+                }
+            }
+        }
+    }
+
+    /* Clean shutdown */
+    save_config(&d);
+    menu_close(&d);
+    while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);
+    sd_tray_free(d.tray);
+    if (d.listen_fd >= 0) { close(d.listen_fd); unlink(d.sock_path); }
+    if (d.cursor_surface) wl_surface_destroy(d.cursor_surface);
+    if (d.cursor_theme) wl_cursor_theme_destroy(d.cursor_theme);
+    if (d.pointer) wl_pointer_destroy(d.pointer);
+    if (d.seat) wl_seat_destroy(d.seat);
+    if (d.output) wl_output_destroy(d.output);
+    if (d.wm_base) xdg_wm_base_destroy(d.wm_base);
+    if (d.layer_shell) zwlr_layer_shell_v1_destroy(d.layer_shell);
+    if (d.shm) wl_shm_destroy(d.shm);
+    if (d.compositor) wl_compositor_destroy(d.compositor);
+    if (d.registry) wl_registry_destroy(d.registry);
+    if (d.display) wl_display_disconnect(d.display);
+    return 0;
+}
