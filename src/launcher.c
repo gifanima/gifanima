@@ -1505,7 +1505,7 @@ static GtkWidget *build_about_page(AppState *app) {
     GtkWidget *sp = adw_status_page_new();
     adw_status_page_set_title(ADW_STATUS_PAGE(sp), "gifanima");
     adw_status_page_set_description(ADW_STATUS_PAGE(sp),
-        "Versão 2.5.3 • Ultra-Low RAM Wayland Engine + Linux AppImage\n"
+        "Versão 2.5.4 • Ultra-Low RAM Wayland Engine + Linux AppImage\n"
         "Somente GIFs animados transparentes, modo Desktop ou Overlay.\n\n"
         "6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.");
     char *ic128 = config_find_asset(app, "icons/hicolor/128x128/apps/gifanima.png");

@@ -31,8 +31,8 @@
 
 #define MAX_OVERLAYS 64
 #define MAX_CLIENTS  16
-#define MENU_W       256
-#define MENU_PAD     8
+#define MENU_W       246
+#define MENU_PAD     10
 
 /* ---- Monotonic time in ms ---- */
 static uint64_t now_ms(void) {
@@ -1003,7 +1003,7 @@ static void overlay_center(Overlay *ov) {
     schedule_save(d);
 }
 
-/* ---- Native Cairo/Pango Right-Click Context Menu (xdg_popup) ---- */
+/* ---- Minimalist Floating Context Panel (Cairo/Pango xdg_popup) ---- */
 static void add_hit(PopupMenu *m, MenuAct act, int x, int y, int w, int h,
                     double val, const char *label, bool destructive, bool active) {
     if (m->hit_count >= MAX_MENU_HITS) return;
@@ -1019,62 +1019,74 @@ static void add_hit(PopupMenu *m, MenuAct act, int x, int y, int w, int h,
 static void build_menu_layout(PopupMenu *m) {
     Overlay *ov = m->owner;
     m->hit_count = 0;
-    int y = MENU_PAD + 4;
-    y += 30; /* header + accent bar */
-    y += 8;  /* sep */
+    const int pad = 12;
+    const int cw = MENU_W - pad * 2; /* 220 */
+    const bool anim = stream_anim_is_animated(ov->anim);
 
-    if (stream_anim_is_animated(ov->anim)) {
-        add_hit(m, MACT_PAUSE, 8, y, MENU_W - 16, 29, 0,
-                ov->paused ? "▶   Retomar GIF" : "⏸   Pausar GIF", false, ov->paused);
-        y += 31;
+    /* Header: scale reset pill at top-right */
+    add_hit(m, MACT_SCALE_RESET, MENU_W - pad - 48, 12, 48, 20, 1.0, "100%", false, false);
+
+    /* Quick-action icon dock */
+    int y = 48;
+    int n_tiles = anim ? 4 : 3;
+    int gap = 6;
+    int tw = (cw - gap * (n_tiles - 1)) / n_tiles;
+    int th = 44;
+    int tx = pad;
+    if (anim) {
+        add_hit(m, MACT_PAUSE, tx, y, tw, th, 0,
+                ov->paused ? "Tocar" : "Pausar", false, ov->paused);
+        tx += tw + gap;
     }
-    add_hit(m, MACT_LOCK, 8, y, MENU_W - 16, 29, 0,
-            ov->locked ? "🔓   Destravar posição" : "🔒   Travar posição", false, ov->locked);
-    y += 31;
-    add_hit(m, MACT_ONTOP, 8, y, MENU_W - 16, 29, 0,
-            ov->d->settings.always_on_top ? "📌   Sobrepor tudo (ativo)" : "🖥   Apenas área de trabalho", false, ov->d->settings.always_on_top);
-    y += 38; /* item + sep */
+    add_hit(m, MACT_LOCK, tx, y, tw, th, 0,
+            ov->locked ? "Travado" : "Travar", false, ov->locked);
+    tx += tw + gap;
+    add_hit(m, MACT_ONTOP, tx, y, tw, th, 0,
+            ov->d->settings.always_on_top ? "Topo" : "Fundo", false, ov->d->settings.always_on_top);
+    tx += tw + gap;
+    add_hit(m, MACT_FLIP, tx, y, tw, th, 0,
+            "Espelhar", false, ov->flip_x);
+    y += th + 15; /* dock + gap + sep + gap */
 
     /* Size slider */
-    add_hit(m, MACT_SCALE_RESET, MENU_W - 58, y - 2, 46, 19, 1.0, "100%", false, false);
-    y += 18;
-    add_hit(m, MACT_SCALE_SLIDER, 12, y, MENU_W - 24, 22, 0, "Tamanho", false, false);
-    y += 28;
+    y += 14;
+    add_hit(m, MACT_SCALE_SLIDER, pad, y, cw, 18, 0, "Tamanho", false, false);
+    y += 22;
 
     /* Opacity slider */
-    y += 18;
-    add_hit(m, MACT_OPACITY_SLIDER, 12, y, MENU_W - 24, 22, 0, "Opacidade", false, false);
-    y += 28;
+    y += 14;
+    add_hit(m, MACT_OPACITY_SLIDER, pad, y, cw, 18, 0, "Opacidade", false, false);
+    y += 22;
 
-    /* Speed chips */
-    if (stream_anim_is_animated(ov->anim)) {
-        y += 18;
-        const char *lbls[] = { "0.5x", "1x", "1.5x", "2x" };
+    /* Segmented speed selector */
+    if (anim) {
+        y += 15;
+        const char *lbls[] = { "0.5×", "1×", "1.5×", "2×" };
         const double vals[] = { 0.5, 1.0, 1.5, 2.0 };
-        int cw = (MENU_W - 24 - 12) / 4;
+        int sw = (cw - 6) / 4;
         for (int i = 0; i < 4; i++) {
-            add_hit(m, MACT_SPEED, 12 + i * (cw + 4), y, cw, 25, vals[i],
+            add_hit(m, MACT_SPEED, pad + 3 + i * sw, y + 3, sw, 20, vals[i],
                     lbls[i], false, fabs(ov->speed - vals[i]) < 0.08);
         }
         y += 33;
+    } else {
+        y += 4;
     }
 
     y += 8; /* sep */
-    add_hit(m, MACT_FLIP, 8, y, MENU_W - 16, 29, 0,
-            ov->flip_x ? "⇄   Desfazer espelho" : "⇄   Espelhar horizontal", false, ov->flip_x);
-    y += 31;
-    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 29, 0, "⌖   Centralizar na tela", false, false);
-    y += 38;
 
-    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 29, 0, "📁   Substituir (local)...", false, false);
-    y += 31;
-    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 29, 0, "🌐   Substituir (online)...", false, false);
-    y += 31;
-    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 29, 0, "⚙   Abrir launcher", false, false);
-    y += 38;
+    /* Minimal action rows */
+    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 27, 0, "Centralizar", false, false);
+    y += 28;
+    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 27, 0, "Substituir local", false, false);
+    y += 28;
+    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 27, 0, "Substituir online", false, false);
+    y += 28;
+    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 27, 0, "Abrir launcher", false, false);
+    y += 36; /* row + sep */
 
-    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 29, 0, "✕   Remover da tela", true, false);
-    y += 31 + MENU_PAD;
+    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 28, 0, "Remover da tela", true, false);
+    y += 34;
 
     m->width = MENU_W;
     m->height = y;
@@ -1090,9 +1102,9 @@ static void rounded_rect(cairo_t *cr, double x, double y, double w, double h, do
     cairo_close_path(cr);
 }
 
-static void draw_text(cairo_t *cr, PangoFontDescription *fd, const char *txt,
-                      double x, double y, double max_w, bool bold, bool right_align) {
-    pango_font_description_set_weight(fd, bold ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
+static void draw_text_w(cairo_t *cr, PangoFontDescription *fd, const char *txt,
+                        double x, double y, double max_w, PangoWeight weight, int align) {
+    pango_font_description_set_weight(fd, weight);
     PangoLayout *lo = pango_cairo_create_layout(cr);
     pango_layout_set_font_description(lo, fd);
     pango_layout_set_text(lo, txt ? txt : "", -1);
@@ -1100,37 +1112,181 @@ static void draw_text(cairo_t *cr, PangoFontDescription *fd, const char *txt,
     if (max_w > 0) pango_layout_set_width(lo, (int)(max_w * PANGO_SCALE));
     int tw = 0, th = 0;
     pango_layout_get_pixel_size(lo, &tw, &th);
-    double dx = right_align ? (x - tw) : x;
+    double dx = (align == 2) ? (x - tw) : (align == 1) ? (x - tw * 0.5) : x;
     cairo_move_to(cr, dx, y);
     pango_cairo_show_layout(cr, lo);
     g_object_unref(lo);
 }
 
-static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm) {
+static void draw_menu_icon(cairo_t *cr, MenuAct act, double cx, double cy, bool active) {
+    cairo_save(cr);
+    cairo_new_path(cr);
+    cairo_set_line_width(cr, 1.35);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+    switch (act) {
+        case MACT_PAUSE:
+            if (active) {
+                /* Play triangle */
+                cairo_move_to(cr, cx - 3.2, cy - 4.5);
+                cairo_line_to(cr, cx + 4.4, cy);
+                cairo_line_to(cr, cx - 3.2, cy + 4.5);
+                cairo_close_path(cr);
+                cairo_fill(cr);
+            } else {
+                /* Two slim pause bars */
+                rounded_rect(cr, cx - 3.6, cy - 4.5, 2.4, 9.0, 1.0);
+                cairo_fill(cr);
+                rounded_rect(cr, cx + 1.2, cy - 4.5, 2.4, 9.0, 1.0);
+                cairo_fill(cr);
+            }
+            break;
+        case MACT_LOCK:
+            rounded_rect(cr, cx - 4.2, cy - 0.5, 8.4, 5.8, 1.4);
+            cairo_stroke(cr);
+            cairo_new_path(cr);
+            if (active) {
+                cairo_arc(cr, cx, cy - 2.3, 2.6, M_PI, 2 * M_PI);
+                cairo_move_to(cr, cx - 2.6, cy - 2.3);
+                cairo_line_to(cr, cx - 2.6, cy - 0.5);
+                cairo_move_to(cr, cx + 2.6, cy - 2.3);
+                cairo_line_to(cr, cx + 2.6, cy - 0.5);
+            } else {
+                cairo_arc(cr, cx + 0.4, cy - 2.6, 2.6, M_PI, 1.82 * M_PI);
+                cairo_move_to(cr, cx - 2.2, cy - 2.6);
+                cairo_line_to(cr, cx - 2.2, cy - 0.5);
+            }
+            cairo_stroke(cr);
+            break;
+        case MACT_ONTOP:
+            /* Layered stack icon */
+            cairo_move_to(cr, cx, cy - 4.8);
+            cairo_line_to(cr, cx + 5.2, cy - 2.1);
+            cairo_line_to(cr, cx, cy + 0.6);
+            cairo_line_to(cr, cx - 5.2, cy - 2.1);
+            cairo_close_path(cr);
+            if (active) cairo_fill_preserve(cr);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 5.2, cy + 1.3);
+            cairo_line_to(cr, cx, cy + 4.0);
+            cairo_line_to(cr, cx + 5.2, cy + 1.3);
+            cairo_stroke(cr);
+            break;
+        case MACT_FLIP:
+            /* Vertical axis + left/right triangles */
+            cairo_move_to(cr, cx, cy - 5.2);
+            cairo_line_to(cr, cx, cy + 5.2);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 2.0, cy - 3.6);
+            cairo_line_to(cr, cx - 5.4, cy);
+            cairo_line_to(cr, cx - 2.0, cy + 3.6);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx + 2.0, cy - 3.6);
+            cairo_line_to(cr, cx + 5.4, cy);
+            cairo_line_to(cr, cx + 2.0, cy + 3.6);
+            cairo_close_path(cr);
+            if (active) cairo_fill_preserve(cr);
+            cairo_stroke(cr);
+            break;
+        case MACT_CENTER:
+            cairo_arc(cr, cx, cy, 4.2, 0, 2 * M_PI);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 6.0, cy); cairo_line_to(cr, cx - 3.2, cy);
+            cairo_move_to(cr, cx + 3.2, cy); cairo_line_to(cr, cx + 6.0, cy);
+            cairo_move_to(cr, cx, cy - 6.0); cairo_line_to(cr, cx, cy - 3.2);
+            cairo_move_to(cr, cx, cy + 3.2); cairo_line_to(cr, cx, cy + 6.0);
+            cairo_stroke(cr);
+            break;
+        case MACT_REPLACE_LOCAL:
+            cairo_move_to(cr, cx - 5.2, cy - 3.5);
+            cairo_line_to(cr, cx - 1.5, cy - 3.5);
+            cairo_line_to(cr, cx - 0.1, cy - 2.0);
+            cairo_line_to(cr, cx + 5.2, cy - 2.0);
+            cairo_line_to(cr, cx + 5.2, cy + 4.2);
+            cairo_line_to(cr, cx - 5.2, cy + 4.2);
+            cairo_close_path(cr);
+            cairo_stroke(cr);
+            break;
+        case MACT_REPLACE_ONLINE:
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, cx, cy, 5.0, 0, 2 * M_PI);
+            cairo_stroke(cr);
+            cairo_save(cr);
+            cairo_translate(cr, cx, cy);
+            cairo_scale(cr, 0.48, 1.0);
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, 0, 0, 5.0, 0, 2 * M_PI);
+            cairo_restore(cr);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 4.9, cy);
+            cairo_line_to(cr, cx + 4.9, cy);
+            cairo_stroke(cr);
+            break;
+        case MACT_OPEN_LAUNCHER:
+            rounded_rect(cr, cx - 5.0, cy - 4.4, 10.0, 8.8, 2.0);
+            cairo_stroke(cr);
+            cairo_move_to(cr, cx - 5.0, cy - 1.4);
+            cairo_line_to(cr, cx + 5.0, cy - 1.4);
+            cairo_stroke(cr);
+            break;
+        case MACT_REMOVE:
+            cairo_move_to(cr, cx - 4.8, cy - 3.2); cairo_line_to(cr, cx + 4.8, cy - 3.2);
+            cairo_move_to(cr, cx - 2.0, cy - 3.2); cairo_line_to(cr, cx - 1.6, cy - 5.0);
+            cairo_line_to(cr, cx + 1.6, cy - 5.0); cairo_line_to(cr, cx + 2.0, cy - 3.2);
+            cairo_move_to(cr, cx - 3.6, cy - 3.0); cairo_line_to(cr, cx - 3.0, cy + 4.6);
+            cairo_line_to(cr, cx + 3.0, cy + 4.6); cairo_line_to(cr, cx + 3.6, cy - 3.0);
+            cairo_move_to(cr, cx - 1.2, cy - 0.8); cairo_line_to(cr, cx - 1.0, cy + 2.6);
+            cairo_move_to(cr, cx + 1.2, cy - 0.8); cairo_line_to(cr, cx + 1.0, cy + 2.6);
+            cairo_stroke(cr);
+            break;
+        default: break;
+    }
+    cairo_restore(cr);
+}
+
+static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, bool hovered) {
     norm = clamp_d(norm, 0.0, 1.0);
     double cy = y + h * 0.5;
     double tx = x + 6;
     double tw = w - 12;
-    /* track bg */
-    rounded_rect(cr, tx, cy - 2.5, tw, 5.0, 2.5);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.14);
+    /* slim track */
+    rounded_rect(cr, tx, cy - 1.5, tw, 3.0, 1.5);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
     cairo_fill(cr);
-    /* highlight */
+    /* active pink gradient fill */
     double fw = tw * norm;
-    if (fw > 1.0) {
-        rounded_rect(cr, tx, cy - 2.5, fw, 5.0, 2.5);
-        cairo_set_source_rgba(cr, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
+    if (fw > 1.5) {
+        cairo_pattern_t *g = cairo_pattern_create_linear(tx, 0, tx + fw, 0);
+        cairo_pattern_add_color_stop_rgba(g, 0.0, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
+        cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.463, 0.722, 1.0);   /* #ff76b8 */
+        rounded_rect(cr, tx, cy - 1.5, fw, 3.0, 1.5);
+        cairo_set_source(cr, g);
+        cairo_fill(cr);
+        cairo_pattern_destroy(g);
+    }
+    /* refined crisp thumb */
+    double kx = tx + fw;
+    cairo_new_path(cr);
+    if (hovered) {
+        cairo_arc(cr, kx, cy, 8.5, 0, 2 * M_PI);
+        cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
         cairo_fill(cr);
     }
-    /* knob */
-    double kx = tx + fw;
-    cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 1.0); /* #ff76b8 */
-    cairo_fill(cr);
-    cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 0.04, 0.08, 0.09, 0.8);
-    cairo_set_line_width(cr, 1.2);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, kx, cy, hovered ? 5.8 : 5.2, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 0.97, 0.98, 0.99, 1.0);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
+    cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
+}
+
+static void draw_sep(cairo_t *cr, int w, int y) {
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+    cairo_rectangle(cr, 12, y, w - 24, 1);
+    cairo_fill(cr);
 }
 
 static void menu_render(Daemon *d) {
@@ -1151,115 +1307,171 @@ static void menu_render(Daemon *d) {
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-    /* Background card (#121622) with crisp border + subtle pink-to-teal top bar */
-    rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 14.0);
-    cairo_set_source_rgba(cr, 0.071, 0.086, 0.133, 0.98);
+    /* Minimal dark obsidian surface (#0d1018) with delicate hairline border */
+    rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 15.0);
+    cairo_set_source_rgba(cr, 0.055, 0.063, 0.094, 0.97);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.31, 0.36, 0.50, 0.45);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.095);
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
-    cairo_pattern_t *grad = cairo_pattern_create_linear(14, 0, m->width - 14, 0);
-    cairo_pattern_add_color_stop_rgba(grad, 0.0, 1.0, 0.463, 0.722, 0.95); /* #ff76b8 */
-    cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.910, 0.365, 0.624, 0.95); /* #e85d9f */
-    rounded_rect(cr, 14, 1.5, m->width - 28, 2.5, 1.25);
-    cairo_set_source(cr, grad);
+    PangoFontDescription *fd = pango_font_description_from_string("Inter, Sans 9.5");
+    PangoFontDescription *fd_sm = pango_font_description_from_string("Inter, Sans 8");
+    PangoFontDescription *fd_xs = pango_font_description_from_string("Inter, Sans 7");
+
+    /* Header: status dot + title */
+    double dot_cy = 22.0;
+    cairo_new_path(cr);
+    cairo_arc(cr, 16.5, dot_cy, 2.8, 0, 2 * M_PI);
+    if (ov->paused) cairo_set_source_rgba(cr, 0.55, 0.59, 0.68, 0.8);
+    else if (ov->locked) cairo_set_source_rgba(cr, 0.96, 0.68, 0.34, 0.95);
+    else cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
     cairo_fill(cr);
-    cairo_pattern_destroy(grad);
 
-    PangoFontDescription *fd = pango_font_description_from_string("Inter, Sans 10");
-    PangoFontDescription *fd_sm = pango_font_description_from_string("Inter, Sans 9");
+    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
+    draw_text_w(cr, fd, ov->name, 26, 13.5, m->width - 90, PANGO_WEIGHT_SEMIBOLD, 0);
 
-    /* Header */
-    cairo_set_source_rgba(cr, 0.99, 0.96, 0.98, 1.0);
-    draw_text(cr, fd, ov->name, 14, MENU_PAD + 9, m->width - 78, true, false);
+    draw_sep(cr, m->width, 40);
 
-    char pct[24];
-    snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
-    rounded_rect(cr, m->width - 58, MENU_PAD + 7, 44, 20, 10.0);
-    cairo_set_source_rgba(cr, 1.0, 0.46, 0.72, 0.18);
-    cairo_fill(cr);
-    cairo_set_source_rgba(cr, 1.0, 0.46, 0.72, 1.0);
-    draw_text(cr, fd_sm, pct, m->width - 19, MENU_PAD + 9, 42, true, true);
-
-    /* Separators helper positions */
-    int sep_y = MENU_PAD + 35;
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
-    cairo_rectangle(cr, 12, sep_y, m->width - 24, 1);
-    cairo_fill(cr);
+    bool speed_bg_drawn = false;
 
     /* Draw hits */
     for (int i = 0; i < m->hit_count; i++) {
         MenuHit *ht = &m->hits[i];
         bool hov = (i == m->hover_idx);
 
-        if (ht->act == MACT_SCALE_SLIDER) {
-            cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
-            draw_text(cr, fd_sm, "Tamanho", 14, ht->y - 16, 120, false, false);
-            draw_slider(cr, ht->x, ht->y, ht->w, ht->h, (ov->scale - 0.15) / (3.5 - 0.15));
-            continue;
-        }
-        if (ht->act == MACT_OPACITY_SLIDER) {
-            char ol[32];
-            snprintf(ol, sizeof(ol), "Opacidade  %d%%", (int)lround(ov->opacity * 100.0));
-            cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
-            draw_text(cr, fd_sm, ol, 14, ht->y - 16, 150, false, false);
-            draw_slider(cr, ht->x, ht->y, ht->w, ht->h, (ov->opacity - 0.15) / (1.0 - 0.15));
-            continue;
-        }
         if (ht->act == MACT_SCALE_RESET) {
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 6);
-            cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.16 : 0.07);
+            bool modified = fabs(ov->scale - 1.0) > 0.02;
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.0);
+            if (hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
+            else if (modified) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.12);
+            else cairo_set_source_rgba(cr, 1, 1, 1, 0.055);
             cairo_fill(cr);
-            cairo_set_source_rgba(cr, 0.82, 0.85, 0.92, 0.95);
-            draw_text(cr, fd_sm, ht->label, ht->x + ht->w - 7, ht->y + 2, 44, false, true);
+            char pct[24];
+            snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
+            if (hov || modified) cairo_set_source_rgba(cr, 1.0, 0.52, 0.76, 1.0);
+            else cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.92);
+            draw_text_w(cr, fd_sm, pct, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w - 4, PANGO_WEIGHT_SEMIBOLD, 1);
             continue;
         }
-        if (ht->act == MACT_SPEED) {
-            if (ht->val < 0.6) {
-                cairo_set_source_rgba(cr, 0.68, 0.72, 0.82, 0.88);
-                draw_text(cr, fd_sm, "Velocidade", 14, ht->y - 16, 120, false, false);
+
+        if (ht->act == MACT_PAUSE || ht->act == MACT_LOCK || ht->act == MACT_ONTOP || ht->act == MACT_FLIP) {
+            rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 10.0);
+            if (ht->active) {
+                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, hov ? 0.20 : 0.13);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.40);
+            } else {
+                cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.085 : 0.035);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.14 : 0.055);
             }
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8);
-            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.46, 0.72, 0.20);
-            else cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.13 : 0.05);
-            cairo_fill(cr);
-            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.46, 0.72, 1.0);
-            else cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.92);
-            /* True center alignment */
-            pango_font_description_set_weight(fd_sm, ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
-            PangoLayout *lo = pango_cairo_create_layout(cr);
-            pango_layout_set_font_description(lo, fd_sm);
-            pango_layout_set_text(lo, ht->label, -1);
-            int tw = 0, th = 0;
-            pango_layout_get_pixel_size(lo, &tw, &th);
-            cairo_move_to(cr, ht->x + (ht->w - tw) * 0.5, ht->y + (ht->h - th) * 0.5);
-            pango_cairo_show_layout(cr, lo);
-            g_object_unref(lo);
+            cairo_set_line_width(cr, 1.0);
+            cairo_stroke(cr);
+
+            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.52, 0.76, 1.0);
+            else if (hov) cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+            else cairo_set_source_rgba(cr, 0.76, 0.80, 0.87, 0.95);
+
+            draw_menu_icon(cr, ht->act, ht->x + ht->w * 0.5, ht->y + 15.5, ht->active);
+            draw_text_w(cr, fd_xs, ht->label, ht->x + ht->w * 0.5, ht->y + 27.5, ht->w - 4,
+                        ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
+
+            if (ht->act == MACT_FLIP) {
+                draw_sep(cr, m->width, ht->y + ht->h + 7);
+            }
             continue;
         }
 
-        if (hov || ht->active) {
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8);
-            if (ht->destructive) cairo_set_source_rgba(cr, 0.92, 0.32, 0.34, 0.24);
-            else if (ht->active && !hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.10);
-            else cairo_set_source_rgba(cr, 1, 1, 1, 0.09);
+        if (ht->act == MACT_SCALE_SLIDER) {
+            cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+            draw_text_w(cr, fd_sm, "Tamanho", 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            char val[24];
+            snprintf(val, sizeof(val), "%d%%", (int)lround(ov->scale * 100.0));
+            cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
+            draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
+            draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
+                        (ov->scale - 0.15) / (3.5 - 0.15), hov || m->dragging_slider == 0);
+            continue;
+        }
+
+        if (ht->act == MACT_OPACITY_SLIDER) {
+            cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+            draw_text_w(cr, fd_sm, "Opacidade", 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            char val[24];
+            snprintf(val, sizeof(val), "%d%%", (int)lround(ov->opacity * 100.0));
+            cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
+            draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
+            draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
+                        (ov->opacity - 0.15) / (1.0 - 0.15), hov || m->dragging_slider == 1);
+            continue;
+        }
+
+        if (ht->act == MACT_SPEED) {
+            if (!speed_bg_drawn) {
+                speed_bg_drawn = true;
+                cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+                draw_text_w(cr, fd_sm, "Velocidade", 13, ht->y - 17.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+                rounded_rect(cr, 12.5, ht->y - 2.5, (m->width - 24) - 1.0, 25.0, 8.0);
+                cairo_set_source_rgba(cr, 1, 1, 1, 0.035);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1, 1, 1, 0.055);
+                cairo_set_line_width(cr, 1.0);
+                cairo_stroke(cr);
+            }
+            if (ht->active) {
+                rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 5.5);
+                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.36);
+                cairo_set_line_width(cr, 1.0);
+                cairo_stroke(cr);
+                cairo_set_source_rgba(cr, 1.0, 0.55, 0.78, 1.0);
+            } else if (hov) {
+                rounded_rect(cr, ht->x + 1, ht->y + 1, ht->w - 2, ht->h - 2, 5.5);
+                cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
+                cairo_fill(cr);
+                cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
+            } else {
+                cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.88);
+            }
+            draw_text_w(cr, fd_sm, ht->label, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w,
+                        ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
+            if (ht->val > 1.9) {
+                draw_sep(cr, m->width, ht->y + ht->h + 6);
+            }
+            continue;
+        }
+
+        /* Compact action list rows */
+        if (hov) {
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8.0);
+            if (ht->destructive) cairo_set_source_rgba(cr, 0.95, 0.35, 0.38, 0.14);
+            else cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
             cairo_fill(cr);
         }
-        if (ht->destructive) cairo_set_source_rgba(cr, 0.99, 0.47, 0.47, 1.0);
-        else if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.46, 0.72, 1.0);
-        else cairo_set_source_rgba(cr, 0.93, 0.95, 0.98, 0.96);
-        draw_text(cr, fd, ht->label, ht->x + 11, ht->y + 6, ht->w - 18, ht->active, false);
+        if (ht->destructive) {
+            cairo_set_source_rgba(cr, 0.98, 0.46, 0.48, hov ? 1.0 : 0.84);
+        } else {
+            cairo_set_source_rgba(cr, hov ? 0.98 : 0.62, hov ? 0.98 : 0.66, hov ? 0.99 : 0.75, 0.95);
+        }
+        draw_menu_icon(cr, ht->act, ht->x + 16.0, ht->y + ht->h * 0.5, false);
 
-        if (ht->act == MACT_ONTOP || ht->act == MACT_CENTER || ht->act == MACT_OPEN_LAUNCHER) {
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
-            cairo_rectangle(cr, 12, ht->y + ht->h + 4, m->width - 24, 1);
-            cairo_fill(cr);
+        if (ht->destructive) {
+            cairo_set_source_rgba(cr, 0.98, 0.48, 0.50, hov ? 1.0 : 0.88);
+        } else {
+            cairo_set_source_rgba(cr, hov ? 0.98 : 0.86, hov ? 0.98 : 0.88, hov ? 0.99 : 0.93, 0.96);
+        }
+        draw_text_w(cr, fd, ht->label, ht->x + 32, ht->y + 5.5, ht->w - 38, PANGO_WEIGHT_NORMAL, 0);
+
+        if (ht->act == MACT_OPEN_LAUNCHER) {
+            draw_sep(cr, m->width, ht->y + ht->h + 4);
         }
     }
 
     pango_font_description_free(fd);
     pango_font_description_free(fd_sm);
+    pango_font_description_free(fd_xs);
     cairo_destroy(cr);
     cairo_surface_destroy(cs);
 
@@ -1379,13 +1591,15 @@ static void menu_handle_click(Daemon *d, double mx, double my) {
                 ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(ov->anim) / ov->speed);
                 schedule_save(d);
                 daemon_broadcast_state(d);
-                menu_close(d);
+                build_menu_layout(m);
+                menu_render(d);
                 return;
             case MACT_LOCK:
                 ov->locked = !ov->locked;
                 schedule_save(d);
                 daemon_broadcast_state(d);
-                menu_close(d);
+                build_menu_layout(m);
+                menu_render(d);
                 return;
             case MACT_ONTOP:
                 d->settings.always_on_top = !d->settings.always_on_top;
@@ -1403,14 +1617,16 @@ static void menu_handle_click(Daemon *d, double mx, double my) {
                 ov->speed = clamp_d(ht->val, 0.25, 3.0);
                 schedule_save(d);
                 daemon_broadcast_state(d);
-                menu_close(d);
+                build_menu_layout(m);
+                menu_render(d);
                 return;
             case MACT_FLIP:
                 ov->flip_x = !ov->flip_x;
                 ov->need_redraw = true;
                 overlay_commit(ov);
                 schedule_save(d);
-                menu_close(d);
+                build_menu_layout(m);
+                menu_render(d);
                 return;
             case MACT_CENTER:
                 overlay_center(ov);

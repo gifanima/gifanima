@@ -11,7 +11,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.5.3"
+#define APP_VERSION     "2.5.4"
 
 /* ---- Shared String Helper ---- */
 char *safe_utf8_dup(const char *s, const char *fallback);

@@ -773,8 +773,8 @@ struct CtxHit {
 struct CtxMenuState {
     HWND hwnd = nullptr;
     std::string overlay_id;
-    int width = 264;
-    int height = 430;
+    int width = 246;
+    int height = 352;
     int hover_idx = -1;
     int drag_slider = -1; // 0 = scale, 1 = opacity
     std::vector<CtxHit> hits;
@@ -1560,75 +1560,222 @@ enum CtxAct {
     CA_REMOVE
 };
 
+static void ctx_round_path(GraphicsPath &p, REAL x, REAL y, REAL w, REAL h, REAL r) {
+    REAL d = r * 2.0f;
+    p.Reset();
+    p.AddArc(x, y, d, d, 180.0f, 90.0f);
+    p.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    p.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    p.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    p.CloseFigure();
+}
+
+static void ctx_fill_round(Graphics &g, REAL x, REAL y, REAL w, REAL h, REAL r, Color c) {
+    GraphicsPath p;
+    ctx_round_path(p, x, y, w, h, r);
+    SolidBrush b(c);
+    g.FillPath(&b, &p);
+}
+
+static void ctx_stroke_round(Graphics &g, REAL x, REAL y, REAL w, REAL h, REAL r, Color c, REAL lw = 1.0f) {
+    GraphicsPath p;
+    ctx_round_path(p, x, y, w, h, r);
+    Pen pen(c, lw);
+    g.DrawPath(&pen, &p);
+}
+
+static void ctx_draw_icon(Graphics &g, int act, REAL cx, REAL cy, Color col, bool active) {
+    Pen pen(col, 1.35f);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    SolidBrush br(col);
+
+    switch (act) {
+        case CA_PAUSE:
+            if (active) {
+                PointF pts[3] = {
+                    {cx - 3.2f, cy - 4.5f},
+                    {cx + 4.4f, cy},
+                    {cx - 3.2f, cy + 4.5f}
+                };
+                g.FillPolygon(&br, pts, 3);
+            } else {
+                ctx_fill_round(g, cx - 3.6f, cy - 4.5f, 2.4f, 9.0f, 1.0f, col);
+                ctx_fill_round(g, cx + 1.2f, cy - 4.5f, 2.4f, 9.0f, 1.0f, col);
+            }
+            break;
+        case CA_LOCK:
+            ctx_stroke_round(g, cx - 4.2f, cy - 0.5f, 8.4f, 5.8f, 1.4f, col, 1.35f);
+            if (active) {
+                g.DrawArc(&pen, cx - 2.6f, cy - 4.9f, 5.2f, 5.2f, 180.0f, 180.0f);
+                g.DrawLine(&pen, cx - 2.6f, cy - 2.3f, cx - 2.6f, cy - 0.5f);
+                g.DrawLine(&pen, cx + 2.6f, cy - 2.3f, cx + 2.6f, cy - 0.5f);
+            } else {
+                g.DrawArc(&pen, cx - 2.2f, cy - 5.2f, 5.2f, 5.2f, 180.0f, 148.0f);
+                g.DrawLine(&pen, cx - 2.2f, cy - 2.6f, cx - 2.2f, cy - 0.5f);
+            }
+            break;
+        case CA_ONTOP: {
+            PointF top[4] = {
+                {cx, cy - 4.8f},
+                {cx + 5.2f, cy - 2.1f},
+                {cx, cy + 0.6f},
+                {cx - 5.2f, cy - 2.1f}
+            };
+            if (active) g.FillPolygon(&br, top, 4);
+            g.DrawPolygon(&pen, top, 4);
+            PointF bot[3] = {
+                {cx - 5.2f, cy + 1.3f},
+                {cx, cy + 4.0f},
+                {cx + 5.2f, cy + 1.3f}
+            };
+            g.DrawLines(&pen, bot, 3);
+            break;
+        }
+        case CA_FLIP: {
+            g.DrawLine(&pen, cx, cy - 5.2f, cx, cy + 5.2f);
+            PointF ltri[3] = {{cx - 2.0f, cy - 3.6f}, {cx - 5.4f, cy}, {cx - 2.0f, cy + 3.6f}};
+            PointF rtri[3] = {{cx + 2.0f, cy - 3.6f}, {cx + 5.4f, cy}, {cx + 2.0f, cy + 3.6f}};
+            g.DrawPolygon(&pen, ltri, 3);
+            if (active) g.FillPolygon(&br, rtri, 3);
+            g.DrawPolygon(&pen, rtri, 3);
+            break;
+        }
+        case CA_CENTER:
+            g.DrawEllipse(&pen, cx - 4.2f, cy - 4.2f, 8.4f, 8.4f);
+            g.DrawLine(&pen, cx - 6.0f, cy, cx - 3.2f, cy);
+            g.DrawLine(&pen, cx + 3.2f, cy, cx + 6.0f, cy);
+            g.DrawLine(&pen, cx, cy - 6.0f, cx, cy - 3.2f);
+            g.DrawLine(&pen, cx, cy + 3.2f, cx, cy + 6.0f);
+            break;
+        case CA_REP_LOCAL: {
+            PointF fld[6] = {
+                {cx - 5.2f, cy - 3.5f},
+                {cx - 1.5f, cy - 3.5f},
+                {cx - 0.1f, cy - 2.0f},
+                {cx + 5.2f, cy - 2.0f},
+                {cx + 5.2f, cy + 4.2f},
+                {cx - 5.2f, cy + 4.2f}
+            };
+            g.DrawPolygon(&pen, fld, 6);
+            break;
+        }
+        case CA_REP_ONLINE:
+            g.DrawEllipse(&pen, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+            g.DrawEllipse(&pen, cx - 2.4f, cy - 5.0f, 4.8f, 10.0f);
+            g.DrawLine(&pen, cx - 4.9f, cy, cx + 4.9f, cy);
+            break;
+        case CA_OPEN_LAUNCHER:
+            ctx_stroke_round(g, cx - 5.0f, cy - 4.4f, 10.0f, 8.8f, 2.0f, col, 1.35f);
+            g.DrawLine(&pen, cx - 5.0f, cy - 1.4f, cx + 5.0f, cy - 1.4f);
+            break;
+        case CA_REMOVE:
+            g.DrawLine(&pen, cx - 4.8f, cy - 3.2f, cx + 4.8f, cy - 3.2f);
+            g.DrawLine(&pen, cx - 2.0f, cy - 3.2f, cx - 1.6f, cy - 5.0f);
+            g.DrawLine(&pen, cx - 1.6f, cy - 5.0f, cx + 1.6f, cy - 5.0f);
+            g.DrawLine(&pen, cx + 1.6f, cy - 5.0f, cx + 2.0f, cy - 3.2f);
+            g.DrawLine(&pen, cx - 3.6f, cy - 3.0f, cx - 3.0f, cy + 4.6f);
+            g.DrawLine(&pen, cx - 3.0f, cy + 4.6f, cx + 3.0f, cy + 4.6f);
+            g.DrawLine(&pen, cx + 3.0f, cy + 4.6f, cx + 3.6f, cy - 3.0f);
+            g.DrawLine(&pen, cx - 1.2f, cy - 0.8f, cx - 1.0f, cy + 2.6f);
+            g.DrawLine(&pen, cx + 1.2f, cy - 0.8f, cx + 1.0f, cy + 2.6f);
+            break;
+        default: break;
+    }
+}
+
 static void ctx_build_layout(OverlayItem *ov) {
     auto &m = G.ctx_menu;
     m.hits.clear();
-    m.width = 264;
-    int y = 10 + 30 + 8; // top pad + header + sep
+    m.width = 246;
+    const int pad = 12;
+    const int cw = m.width - pad * 2; // 222
 
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_PAUSE, 0,
-                      ov->paused ? L"▶   Retomar GIF" : L"⏸   Pausar GIF", false, ov->paused});
-    y += 31;
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_LOCK, 0,
-                      ov->locked ? L"🔓   Destravar posição" : L"🔒   Travar posição", false, ov->locked});
-    y += 31;
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_ONTOP, 0,
-                      G.settings.always_on_top ? L"📌   Sobrepor tudo (ativo)" : L"🖥   Apenas área de trabalho", false, G.settings.always_on_top});
-    y += 38;
+    // Header live scale reset pill
+    m.hits.push_back({{m.width - pad - 48, 12, m.width - pad, 32}, CA_SCALE_RESET, 1.0, L"100%", false, false});
 
-    // Inline Size Slider + 100% reset chip
-    m.hits.push_back({{m.width - 58, y - 2, m.width - 12, y + 17}, CA_SCALE_RESET, 1.0, L"100%", false, false});
-    y += 18;
-    m.hits.push_back({{12, y, m.width - 12, y + 22}, CA_SCALE_SLIDER, 0, L"Tamanho", false, false});
-    y += 28;
+    // Quick-action icon dock (4 evenly spaced tiles)
+    int y = 48;
+    int gap = 6;
+    int tw = (cw - gap * 3) / 4; // 51 exact
+    int th = 44;
+    int tx = pad;
+    m.hits.push_back({{tx, y, tx + tw, y + th}, CA_PAUSE, 0,
+                      ov->paused ? L"Tocar" : L"Pausar", false, ov->paused});
+    tx += tw + gap;
+    m.hits.push_back({{tx, y, tx + tw, y + th}, CA_LOCK, 0,
+                      ov->locked ? L"Travado" : L"Travar", false, ov->locked});
+    tx += tw + gap;
+    m.hits.push_back({{tx, y, tx + tw, y + th}, CA_ONTOP, 0,
+                      G.settings.always_on_top ? L"Topo" : L"Fundo", false, G.settings.always_on_top});
+    tx += tw + gap;
+    m.hits.push_back({{tx, y, tx + tw, y + th}, CA_FLIP, 0,
+                      L"Espelhar", false, ov->flip_x});
+    y += th + 15;
 
-    // Inline Opacity Slider
-    y += 18;
-    m.hits.push_back({{12, y, m.width - 12, y + 22}, CA_OPACITY_SLIDER, 0, L"Opacidade", false, false});
-    y += 28;
+    // Slim Size Slider
+    y += 14;
+    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_SCALE_SLIDER, 0, L"Tamanho", false, false});
+    y += 22;
 
-    // Speed pills (0.5x | 1x | 1.5x | 2x)
-    y += 18;
-    const wchar_t *spL[] = { L"0.5x", L"1x", L"1.5x", L"2x" };
+    // Slim Opacity Slider
+    y += 14;
+    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_OPACITY_SLIDER, 0, L"Opacidade", false, false});
+    y += 22;
+
+    // Segmented Speed Control
+    y += 15;
+    const wchar_t *spL[] = { L"0.5×", L"1×", L"1.5×", L"2×" };
     const double spV[]   = { 0.5, 1.0, 1.5, 2.0 };
-    int cw = (m.width - 24 - 12) / 4;
+    int sw = (cw - 6) / 4; // 54 exact
     for (int i = 0; i < 4; i++) {
-        int bx = 12 + i * (cw + 4);
-        m.hits.push_back({{bx, y, bx + cw, y + 25}, CA_SPEED, spV[i], spL[i], false, fabs(ov->speed - spV[i]) < 0.08});
+        int bx = pad + 3 + i * sw;
+        m.hits.push_back({{bx, y + 3, bx + sw, y + 23}, CA_SPEED, spV[i], spL[i], false, fabs(ov->speed - spV[i]) < 0.08});
     }
     y += 33 + 8;
 
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_FLIP, 0,
-                      ov->flip_x ? L"⇄   Desfazer espelho" : L"⇄   Espelhar horizontal", false, ov->flip_x});
-    y += 31;
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_CENTER, 0, L"⌖   Centralizar na tela", false, false});
-    y += 38;
+    // Minimalist action rows
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_CENTER, 0, L"Centralizar", false, false});
+    y += 28;
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_LOCAL, 0, L"Substituir local", false, false});
+    y += 28;
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_ONLINE, 0, L"Substituir online", false, false});
+    y += 28;
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_OPEN_LAUNCHER, 0, L"Abrir launcher", false, false});
+    y += 36;
 
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_REP_LOCAL, 0, L"📁   Substituir (local)...", false, false});
-    y += 31;
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_REP_ONLINE, 0, L"🌐   Substituir (online)...", false, false});
-    y += 31;
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_OPEN_LAUNCHER, 0, L"⚙   Abrir launcher", false, false});
-    y += 38;
-
-    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_REMOVE, 0, L"✕   Remover da tela", true, false});
-    y += 31 + 10;
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REMOVE, 0, L"Remover da tela", true, false});
+    y += 34;
 
     m.height = y;
 }
 
-static void ctx_draw_slider(HDC hdc, RECT rc, double norm) {
+static void ctx_draw_slider(Graphics &g, RECT rc, double norm, bool hovered) {
     norm = std::clamp(norm, 0.0, 1.0);
-    int tx = rc.left + 6, tw = (rc.right - rc.left) - 12, ty = (rc.top + rc.bottom) / 2;
-    RECT trk{tx, ty - 2, tx + tw, ty + 3};
-    FillRect(hdc, &trk, G.brTrack);
-    int fw = (int)(tw * norm);
-    RECT hi{tx, ty - 2, tx + fw, ty + 3};
-    FillRect(hdc, &hi, G.brAccent);
-    HGDIOBJ ob = SelectObject(hdc, G.brAccentHi);
-    HGDIOBJ op = SelectObject(hdc, G.penKnobBg);
-    Ellipse(hdc, tx + fw - 7, ty - 7, tx + fw + 7, ty + 7);
-    SelectObject(hdc, ob); SelectObject(hdc, op);
+    REAL tx = (REAL)rc.left + 6.0f;
+    REAL tw = (REAL)(rc.right - rc.left) - 12.0f;
+    REAL cy = (REAL)(rc.top + rc.bottom) * 0.5f;
+
+    ctx_fill_round(g, tx, cy - 1.5f, tw, 3.0f, 1.5f, Color(31, 255, 255, 255));
+    REAL fw = (REAL)(tw * norm);
+    if (fw > 1.5f) {
+        GraphicsPath fp;
+        ctx_round_path(fp, tx, cy - 1.5f, fw, 3.0f, 1.5f);
+        LinearGradientBrush lgb(PointF(tx, cy), PointF(tx + fw, cy),
+                                Color(255, 232, 93, 159), Color(255, 255, 118, 184));
+        g.FillPath(&lgb, &fp);
+    }
+    REAL kx = tx + fw;
+    if (hovered) {
+        SolidBrush glow(Color(46, 255, 118, 184));
+        g.FillEllipse(&glow, kx - 8.5f, cy - 8.5f, 17.0f, 17.0f);
+    }
+    REAL kr = hovered ? 5.8f : 5.2f;
+    SolidBrush kb(Color(255, 247, 250, 252));
+    Pen kp(Color(242, 255, 118, 184), 1.5f);
+    g.FillEllipse(&kb, kx - kr, cy - kr, kr * 2.0f, kr * 2.0f);
+    g.DrawEllipse(&kp, kx - kr, cy - kr, kr * 2.0f, kr * 2.0f);
 }
 
 static void ctx_apply_slider(int mx) {
@@ -1661,103 +1808,164 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HBITMAP hbm = CreateCompatibleBitmap(hdcOut, W, H);
             HGDIOBJ obm = SelectObject(hdc, hbm);
 
-            // Card background & crisp border
-            FillRect(hdc, &rc, G.brInput);
-            HGDIOBJ op0 = SelectObject(hdc, G.penBorder);
-            HGDIOBJ ob0 = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            RoundRect(hdc, 0, 0, W, H, 16, 16);
-            SelectObject(hdc, op0); SelectObject(hdc, ob0);
+            // Minimal neutral obsidian card (#0e1018) with delicate hairline border
+            {
+                Graphics g(hdc);
+                g.SetSmoothingMode(SmoothingModeAntiAlias);
+                SolidBrush bg(Color(255, 14, 16, 24));
+                g.FillRectangle(&bg, 0, 0, W, H);
+                ctx_stroke_round(g, 0.5f, 0.5f, (REAL)W - 1.0f, (REAL)H - 1.0f, 15.0f, Color(26, 255, 255, 255), 1.0f);
 
-            // Pink -> Teal top accent bar matching new chibi logo
-            RECT barL{14, 2, W / 2, 5};
-            RECT barR{W / 2, 2, W - 14, 5};
-            FillRect(hdc, &barL, G.brPink);
-            FillRect(hdc, &barR, G.brAccentHi);
+                OverlayItem *ov = find_overlay(m.overlay_id);
+                if (ov) {
+                    // Status dot
+                    Color dot = ov->paused ? Color(204, 140, 150, 173)
+                              : ov->locked ? Color(242, 245, 173, 87)
+                                           : Color(242, 255, 118, 184);
+                    SolidBrush db(dot);
+                    g.FillEllipse(&db, 13.7f, 19.2f, 5.6f, 5.6f);
 
+                    // Top hairline
+                    SolidBrush sepBr(Color(17, 255, 255, 255));
+                    g.FillRectangle(&sepBr, 12, 40, W - 24, 1);
+
+                    bool speed_bg_drawn = false;
+                    for (size_t i = 0; i < m.hits.size(); i++) {
+                        const auto &ht = m.hits[i];
+                        bool hov = ((int)i == m.hover_idx);
+                        REAL rx = (REAL)ht.rc.left, ry = (REAL)ht.rc.top;
+                        REAL rw = (REAL)(ht.rc.right - ht.rc.left), rh = (REAL)(ht.rc.bottom - ht.rc.top);
+
+                        if (ht.act == CA_SCALE_RESET) {
+                            bool modified = fabs(ov->scale - 1.0) > 0.02;
+                            Color bgc = hov ? Color(56, 255, 118, 184)
+                                      : modified ? Color(31, 255, 118, 184)
+                                                 : Color(14, 255, 255, 255);
+                            ctx_fill_round(g, rx, ry, rw, rh, 10.0f, bgc);
+                            continue;
+                        }
+                        if (ht.act == CA_PAUSE || ht.act == CA_LOCK || ht.act == CA_ONTOP || ht.act == CA_FLIP) {
+                            Color bgc = ht.active ? Color(hov ? 51 : 33, 255, 118, 184)
+                                                  : Color(hov ? 22 : 9, 255, 255, 255);
+                            Color bdc = ht.active ? Color(102, 255, 118, 184)
+                                                  : Color(hov ? 36 : 14, 255, 255, 255);
+                            ctx_fill_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.0f, bgc);
+                            ctx_stroke_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.0f, bdc, 1.0f);
+                            Color ic = ht.active ? Color(255, 255, 132, 194)
+                                     : hov       ? Color(255, 245, 247, 252)
+                                                 : Color(242, 194, 204, 222);
+                            ctx_draw_icon(g, ht.act, rx + rw * 0.5f, ry + 15.5f, ic, ht.active);
+                            if (ht.act == CA_FLIP) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 7, W - 24, 1);
+                            continue;
+                        }
+                        if (ht.act == CA_SCALE_SLIDER) {
+                            ctx_draw_slider(g, ht.rc, (ov->scale - 0.15) / (3.5 - 0.15), hov || m.drag_slider == 0);
+                            continue;
+                        }
+                        if (ht.act == CA_OPACITY_SLIDER) {
+                            ctx_draw_slider(g, ht.rc, (ov->opacity - 0.15) / (1.0 - 0.15), hov || m.drag_slider == 1);
+                            continue;
+                        }
+                        if (ht.act == CA_SPEED) {
+                            if (!speed_bg_drawn) {
+                                speed_bg_drawn = true;
+                                ctx_fill_round(g, 12.5f, ry - 2.5f, (REAL)(W - 24) - 1.0f, 25.0f, 8.0f, Color(9, 255, 255, 255));
+                                ctx_stroke_round(g, 12.5f, ry - 2.5f, (REAL)(W - 24) - 1.0f, 25.0f, 8.0f, Color(14, 255, 255, 255), 1.0f);
+                            }
+                            if (ht.active) {
+                                ctx_fill_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 5.5f, Color(46, 255, 118, 184));
+                                ctx_stroke_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 5.5f, Color(92, 255, 118, 184), 1.0f);
+                            } else if (hov) {
+                                ctx_fill_round(g, rx + 1.0f, ry + 1.0f, rw - 2.0f, rh - 2.0f, 5.5f, Color(18, 255, 255, 255));
+                            }
+                            if (ht.val > 1.9) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 6, W - 24, 1);
+                            continue;
+                        }
+                        if (hov) {
+                            Color bgc = ht.destructive ? Color(36, 242, 89, 97) : Color(17, 255, 255, 255);
+                            ctx_fill_round(g, rx, ry, rw, rh, 8.0f, bgc);
+                        }
+                        Color ic = ht.destructive ? Color(hov ? 255 : 214, 250, 117, 122)
+                                 : hov            ? Color(255, 250, 250, 252)
+                                                  : Color(242, 158, 168, 191);
+                        ctx_draw_icon(g, ht.act, rx + 16.0f, ry + rh * 0.5f, ic, false);
+                        if (ht.act == CA_OPEN_LAUNCHER) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 4, W - 24, 1);
+                    }
+                }
+            }
+
+            // Crisp ClearType text pass
             OverlayItem *ov = find_overlay(m.overlay_id);
             if (ov) {
                 SetBkMode(hdc, TRANSPARENT);
                 SelectObject(hdc, G.fBold);
-                SetTextColor(hdc, CLR_TEXT);
-                RECT hdr{14, 12, W - 64, 34};
+                SetTextColor(hdc, RGB(242, 245, 250));
+                RECT hdr{26, 10, W - 66, 34};
                 DrawTextW(hdc, ov->name.c_str(), -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-                // Live % badge
-                std::wstring pct = std::to_wstring((int)std::lround(ov->scale * 100)) + L"%";
-                HGDIOBJ obb = SelectObject(hdc, G.brAccentDim);
-                HGDIOBJ opb = SelectObject(hdc, G.penNull);
-                RoundRect(hdc, W - 58, 13, W - 14, 33, 10, 10);
-                SelectObject(hdc, obb); SelectObject(hdc, opb);
-                SelectObject(hdc, G.fSm);
-                SetTextColor(hdc, CLR_ACCENT_HI);
-                RECT pr{W - 58, 13, W - 14, 33};
-                DrawTextW(hdc, pct.c_str(), -1, &pr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-                RECT sep{12, 41, W - 12, 42};
-                FillRect(hdc, &sep, G.brBtnDark);
+                HFONT fMini = CreateFontW(-10, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+                                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                          CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
 
                 for (size_t i = 0; i < m.hits.size(); i++) {
                     const auto &ht = m.hits[i];
                     bool hov = ((int)i == m.hover_idx);
+                    if (ht.act == CA_SCALE_RESET) {
+                        bool modified = fabs(ov->scale - 1.0) > 0.02;
+                        std::wstring pct = std::to_wstring((int)std::lround(ov->scale * 100)) + L"%";
+                        SelectObject(hdc, G.fSm);
+                        SetTextColor(hdc, (hov || modified) ? RGB(255, 132, 194) : RGB(184, 194, 214));
+                        RECT pr = ht.rc;
+                        DrawTextW(hdc, pct.c_str(), -1, &pr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        continue;
+                    }
+                    if (ht.act == CA_PAUSE || ht.act == CA_LOCK || ht.act == CA_ONTOP || ht.act == CA_FLIP) {
+                        SelectObject(hdc, fMini);
+                        SetTextColor(hdc, ht.active ? RGB(255, 132, 194) : (hov ? RGB(245, 247, 252) : RGB(194, 204, 222)));
+                        RECT lr{ht.rc.left, ht.rc.top + 25, ht.rc.right, ht.rc.bottom - 2};
+                        DrawTextW(hdc, ht.label.c_str(), -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        continue;
+                    }
                     if (ht.act == CA_SCALE_SLIDER) {
-                        SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
-                        RECT lr{14, ht.rc.top - 16, 150, ht.rc.top};
+                        SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
+                        RECT lr{13, ht.rc.top - 14, 140, ht.rc.top};
                         DrawTextW(hdc, L"Tamanho", -1, &lr, DT_LEFT | DT_SINGLELINE);
-                        ctx_draw_slider(hdc, ht.rc, (ov->scale - 0.15) / (3.5 - 0.15));
+                        std::wstring v = std::to_wstring((int)std::lround(ov->scale * 100)) + L"%";
+                        SetTextColor(hdc, RGB(230, 235, 245));
+                        RECT vr{W - 72, ht.rc.top - 14, W - 13, ht.rc.top};
+                        DrawTextW(hdc, v.c_str(), -1, &vr, DT_RIGHT | DT_SINGLELINE);
                         continue;
                     }
                     if (ht.act == CA_OPACITY_SLIDER) {
-                        SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
-                        std::wstring ol = L"Opacidade  " + std::to_wstring((int)std::lround(ov->opacity * 100)) + L"%";
-                        RECT lr{14, ht.rc.top - 16, 180, ht.rc.top};
-                        DrawTextW(hdc, ol.c_str(), -1, &lr, DT_LEFT | DT_SINGLELINE);
-                        ctx_draw_slider(hdc, ht.rc, (ov->opacity - 0.15) / (1.0 - 0.15));
-                        continue;
-                    }
-                    if (ht.act == CA_SCALE_RESET) {
-                        HGDIOBJ obr = SelectObject(hdc, hov ? G.brCardHov : G.brBtnDark);
-                        HGDIOBJ opr = SelectObject(hdc, G.penNull);
-                        RoundRect(hdc, ht.rc.left, ht.rc.top, ht.rc.right, ht.rc.bottom, 6, 6);
-                        SelectObject(hdc, obr); SelectObject(hdc, opr);
-                        SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_TEXT);
-                        RECT rr = ht.rc;
-                        DrawTextW(hdc, ht.label.c_str(), -1, &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
+                        RECT lr{13, ht.rc.top - 14, 140, ht.rc.top};
+                        DrawTextW(hdc, L"Opacidade", -1, &lr, DT_LEFT | DT_SINGLELINE);
+                        std::wstring v = std::to_wstring((int)std::lround(ov->opacity * 100)) + L"%";
+                        SetTextColor(hdc, RGB(230, 235, 245));
+                        RECT vr{W - 72, ht.rc.top - 14, W - 13, ht.rc.top};
+                        DrawTextW(hdc, v.c_str(), -1, &vr, DT_RIGHT | DT_SINGLELINE);
                         continue;
                     }
                     if (ht.act == CA_SPEED) {
                         if (ht.val < 0.6) {
-                            SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
-                            RECT lr{14, ht.rc.top - 16, 140, ht.rc.top};
+                            SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
+                            RECT lr{13, ht.rc.top - 17, 140, ht.rc.top - 2};
                             DrawTextW(hdc, L"Velocidade", -1, &lr, DT_LEFT | DT_SINGLELINE);
                         }
-                        HGDIOBJ obr = SelectObject(hdc, ht.active ? G.brAccentDim : (hov ? G.brCardHov : G.brPillBg));
-                        HGDIOBJ opr = SelectObject(hdc, ht.active ? G.penAccentHi : G.penBorder);
-                        RoundRect(hdc, ht.rc.left, ht.rc.top, ht.rc.right, ht.rc.bottom, 8, 8);
-                        SelectObject(hdc, obr); SelectObject(hdc, opr);
                         SelectObject(hdc, ht.active ? G.fBold : G.fSm);
-                        SetTextColor(hdc, ht.active ? CLR_ACCENT_HI : CLR_TEXT);
+                        SetTextColor(hdc, ht.active ? RGB(255, 140, 199) : (hov ? RGB(242, 245, 250) : RGB(184, 194, 214)));
                         RECT rr = ht.rc;
                         DrawTextW(hdc, ht.label.c_str(), -1, &rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                         continue;
                     }
-
-                    if (hov || ht.active) {
-                        HBRUSH bg = ht.destructive ? G.brPinkDim : (ht.active && !hov ? G.brPinkDim : G.brCardHov);
-                        HGDIOBJ obr = SelectObject(hdc, bg);
-                        HGDIOBJ opr = SelectObject(hdc, G.penNull);
-                        RoundRect(hdc, ht.rc.left, ht.rc.top, ht.rc.right, ht.rc.bottom, 8, 8);
-                        SelectObject(hdc, obr); SelectObject(hdc, opr);
-                    }
-                    SelectObject(hdc, ht.active ? G.fBold : G.fBody);
-                    SetTextColor(hdc, ht.destructive ? RGB(255, 112, 116) : (ht.active ? CLR_ACCENT_HI : CLR_TEXT));
-                    RECT tr{ht.rc.left + 12, ht.rc.top, ht.rc.right - 8, ht.rc.bottom};
+                    SelectObject(hdc, G.fBody);
+                    SetTextColor(hdc, ht.destructive ? (hov ? RGB(255, 128, 134) : RGB(242, 118, 124))
+                                    : hov            ? RGB(250, 251, 253)
+                                                     : RGB(219, 224, 237));
+                    RECT tr{ht.rc.left + 32, ht.rc.top, ht.rc.right - 8, ht.rc.bottom};
                     DrawTextW(hdc, ht.label.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                    if (ht.act == CA_ONTOP || ht.act == CA_CENTER || ht.act == CA_OPEN_LAUNCHER) {
-                        RECT s2{12, ht.rc.bottom + 4, W - 12, ht.rc.bottom + 5};
-                        FillRect(hdc, &s2, G.brBtnDark);
-                    }
                 }
+                DeleteObject(fMini);
             }
 
             BitBlt(hdcOut, 0, 0, W, H, hdc, 0, 0, SRCCOPY);
@@ -1800,21 +2008,21 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_PAUSE:
                         ov->paused = !ov->paused; schedule_overlay_timer(ov); schedule_save(); refresh_cardview();
-                        DestroyWindow(hwnd); return 0;
+                        ctx_build_layout(ov); InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_LOCK:
                         ov->locked = !ov->locked; schedule_save(); refresh_cardview();
-                        DestroyWindow(hwnd); return 0;
+                        ctx_build_layout(ov); InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_ONTOP:
                         G.settings.always_on_top = !G.settings.always_on_top;
                         G.desktop_is_fg = is_desktop_window(GetForegroundWindow());
                         apply_all_overlay_layers(); save_config(); refresh_cardview();
-                        DestroyWindow(hwnd); return 0;
+                        ctx_build_layout(ov); InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_SPEED:
                         ov->speed = ht.val; schedule_overlay_timer(ov); schedule_save();
-                        DestroyWindow(hwnd); return 0;
+                        ctx_build_layout(ov); InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_FLIP:
                         ov->flip_x = !ov->flip_x; render_overlay(ov, false); schedule_save();
-                        DestroyWindow(hwnd); return 0;
+                        ctx_build_layout(ov); InvalidateRect(hwnd, nullptr, FALSE); return 0;
                     case CA_CENTER:
                         center_overlay(ov); DestroyWindow(hwnd); return 0;
                     case CA_REP_LOCAL: {
@@ -1883,7 +2091,7 @@ static void show_overlay_context_menu(OverlayItem *ov, POINT pt) {
                               WS_POPUP, x, y, G.ctx_menu.width, G.ctx_menu.height,
                               nullptr, nullptr, G.hInst, nullptr);
     G.ctx_menu.hwnd = hw;
-    HRGN rgn = CreateRoundRectRgn(0, 0, G.ctx_menu.width + 1, G.ctx_menu.height + 1, 16, 16);
+    HRGN rgn = CreateRoundRectRgn(0, 0, G.ctx_menu.width + 1, G.ctx_menu.height + 1, 30, 30);
     SetWindowRgn(hw, rgn, TRUE);
     ShowWindow(hw, SW_SHOW);
     SetForegroundWindow(hw);
@@ -2620,7 +2828,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, L"Desktop Pets • v2.5.3", -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"Desktop Pets • v2.5.4", -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  Adicionar GIF", true, HK_SIDE_ADD);
 
@@ -2903,7 +3111,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 174};
-        DrawTextW(hdc, L"gifanima 2.5.3 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.5.4 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 180, CX + CW - 40, cy + 260};
         DrawTextW(hdc, L"GIFs animados transparentes no desktop ou acima de todas as janelas.\n"
