@@ -49,27 +49,27 @@
 
 using namespace Gdiplus;
 
-// ---- Modern Dark Sakura Pink Palette (obsidian base + vibrant pink theme) ----
-static const COLORREF CLR_BG         = RGB(8, 9, 14);      // #08090e
-static const COLORREF CLR_SIDEBAR    = RGB(13, 11, 20);    // #0d0b14
-static const COLORREF CLR_CARD       = RGB(22, 18, 34);    // #161222
-static const COLORREF CLR_CARD_HOV   = RGB(34, 24, 48);    // #221830
-static const COLORREF CLR_INPUT      = RGB(17, 14, 27);    // #110e1b
-static const COLORREF CLR_WELL       = RGB(12, 10, 18);    // #0c0a12
-static const COLORREF CLR_WELL_CHK   = RGB(21, 16, 30);    // subtle pink-tinted checker
-static const COLORREF CLR_BORDER     = RGB(64, 42, 68);    // subtle rose border
-static const COLORREF CLR_DIVIDER    = RGB(46, 30, 52);
-static const COLORREF CLR_BTN_DARK   = RGB(38, 28, 50);
-static const COLORREF CLR_PILL_BG    = RGB(28, 20, 40);
-static const COLORREF CLR_TRACK_BG   = RGB(62, 44, 72);
-static const COLORREF CLR_TEXT       = RGB(255, 245, 250); // soft warm white
-static const COLORREF CLR_TEXT_DARK  = RGB(255, 245, 250); // crisp white on deep pink btn
-static const COLORREF CLR_MUTED      = RGB(178, 152, 178);
-static const COLORREF CLR_ACCENT     = RGB(255, 79, 160);  // #ff4fa0 primary pink
-static const COLORREF CLR_ACCENT_HI  = RGB(255, 140, 200); // #ff8cc8 bright sakura pink
-static const COLORREF CLR_ACCENT_DIM = RGB(74, 24, 52);    // #4a1834 soft pink tint
-static const COLORREF CLR_PINK       = RGB(255, 126, 192); // #ff7ec0
-static const COLORREF CLR_PINK_DIM   = RGB(74, 24, 52);
+// ---- Exact neutral dark obsidian palette + soft pink (#ff76b8) replacing teal ----
+static const COLORREF CLR_BG         = RGB(13, 16, 24);    // #0d1018
+static const COLORREF CLR_SIDEBAR    = RGB(18, 22, 33);    // #121621
+static const COLORREF CLR_CARD       = RGB(24, 29, 43);    // #181d2b
+static const COLORREF CLR_CARD_HOV   = RGB(32, 38, 56);    // #202638
+static const COLORREF CLR_INPUT      = RGB(20, 24, 36);    // #141824
+static const COLORREF CLR_WELL       = RGB(15, 19, 28);    // #0f131c
+static const COLORREF CLR_WELL_CHK   = RGB(22, 27, 40);    // neutral checkerboard
+static const COLORREF CLR_BORDER     = RGB(44, 52, 74);    // #2c344a
+static const COLORREF CLR_DIVIDER    = RGB(32, 38, 55);
+static const COLORREF CLR_BTN_DARK   = RGB(36, 43, 62);
+static const COLORREF CLR_PILL_BG    = RGB(26, 31, 46);
+static const COLORREF CLR_TRACK_BG   = RGB(52, 60, 82);
+static const COLORREF CLR_TEXT       = RGB(240, 243, 249);
+static const COLORREF CLR_TEXT_DARK  = RGB(22, 9, 17);     // dark contrast on #ff76b8
+static const COLORREF CLR_MUTED      = RGB(144, 154, 178);
+static const COLORREF CLR_ACCENT     = RGB(232, 93, 159);  // #e85d9f soft pink
+static const COLORREF CLR_ACCENT_HI  = RGB(255, 118, 184); // #ff76b8 logo pink
+static const COLORREF CLR_ACCENT_DIM = RGB(58, 28, 46);    // subtle pink tint
+static const COLORREF CLR_PINK       = RGB(255, 118, 184); // #ff76b8
+static const COLORREF CLR_PINK_DIM   = RGB(58, 28, 46);
 static const COLORREF CLR_WARN       = RGB(246, 173, 85);
 static const COLORREF CLR_WARN_DIM   = RGB(72, 50, 24);
 
@@ -2620,7 +2620,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, L"Desktop Pets • v2.5.2", -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"Desktop Pets • v2.5.3", -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  Adicionar GIF", true, HK_SIDE_ADD);
 
@@ -2903,7 +2903,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 174};
-        DrawTextW(hdc, L"gifanima 2.5.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.5.3 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 180, CX + CW - 40, cy + 260};
         DrawTextW(hdc, L"GIFs animados transparentes no desktop ou acima de todas as janelas.\n"
