@@ -1,4 +1,4 @@
-# gifanima v2.4.0
+# gifanima v2.5.0
 
 Aplicativo nativo ultra-leve para **Windows** e **Linux** que mantém múltiplos GIFs animados transparentes e desktop pets direto na sua tela — acima de todas as janelas ou apenas na área de trabalho.
 
@@ -7,7 +7,8 @@ Site oficial: https://gifanima.github.io/
 ## Arquitetura
 
 ### Linux (Pure-Wayland + GTK4 sob demanda)
-- **`src/daemon/` (`gifanima`)**: daemon residente em C puro (`wlr-layer-shell-unstable-v1` + `xdg-shell` + `wl_shm` + `libsystemd` `sd-bus` tray + menu de contexto Cairo/Pango via `xdg_popup`).
+- `src/daemon/` (`gifanima`): daemon residente em C puro com auto-recuperação de superfícies (`closed`/hotplug/healthcheck), modo Overlay/Desktop e bandeja D-Bus.
+- Fundo escuro com brilho rosa desfocado animado (orb radial dinâmico) atrás do launcher em ambas as plataformas (Linux GTK4/Cairo e Windows Win32/GDI).
   - Decodificador em streaming (`stream_anim.c`): mantém apenas 1 canvas ativo (~12 MB RSS).
   - Suporta alternar entre modo **Overlay** (`LAYER_OVERLAY`) e **Área de trabalho** (`LAYER_BOTTOM` com restack automático após boot para ficar acima de widgets de desktop).
   - Autostart duplo: `~/.config/autostart/gifanima.desktop` + `~/.config/systemd/user/gifanima.service`.

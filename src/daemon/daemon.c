@@ -138,6 +138,8 @@ typedef struct {
     StreamAnim *anim;
     int surf_w, surf_h;
     uint64_t next_frame_ms;
+    uint64_t recreate_at_ms;
+    uint64_t configured_wait_ms;
     bool need_redraw;
     bool mapped;
     bool configured;
@@ -201,6 +203,8 @@ struct _Daemon {
     bool dirty_save;
     uint64_t save_deadline_ms;
     uint64_t restack_at_ms; /* re-stack LAYER_BOTTOM above desktop widgets after boot */
+    uint64_t last_health_ms;
+    uint32_t output_name;
 
     Settings settings;
     Overlay *overlays[MAX_OVERLAYS];
@@ -268,6 +272,7 @@ static void menu_open(Daemon *d, Overlay *ov, int px, int py);
 static void menu_render(Daemon *d);
 static void overlay_destroy_wl(Overlay *ov);
 static void overlay_create_wl(Overlay *ov);
+static void overlay_repair_all(Daemon *d, bool force_restack);
 static void overlay_commit(Overlay *ov);
 static void schedule_save(Daemon *d);
 static void save_config(Daemon *d);
@@ -721,14 +726,7 @@ static void reload_settings_only(Daemon *d) {
             sd_tray_set_enabled(d->tray, d->settings.tray_enabled);
         }
         if (old_top != d->settings.always_on_top) {
-            for (int i = 0; i < d->overlay_count; i++) {
-                Overlay *ov = d->overlays[i];
-                if (ov->layer_surface) {
-                    zwlr_layer_surface_v1_set_layer(ov->layer_surface,
-                        d->settings.always_on_top ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM);
-                    wl_surface_commit(ov->surface);
-                }
-            }
+            overlay_repair_all(d, true);
         }
     }
     free(txt);
@@ -829,7 +827,12 @@ static void overlay_render_buf(Overlay *ov) {
     cairo_paint(cr);
 
     cairo_surface_t *src = stream_anim_surface(ov->anim);
-    if (src) {
+    if (!src) {
+        cairo_destroy(cr);
+        cairo_surface_destroy(cs);
+        return;
+    }
+    {
         double sx = (double)w / (double)stream_anim_width(ov->anim);
         double sy = (double)h / (double)stream_anim_height(ov->anim);
         cairo_save(cr);
@@ -922,6 +925,10 @@ static void on_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     (void)ls;
     Overlay *ov = (Overlay *)data;
     overlay_destroy_wl(ov);
+    /* Auto-recover surface if compositor closed it (DPMS wake, monitor hotplug, reload) */
+    if (ov && ov->d && ov->visible && !ov->d->all_hidden) {
+        ov->recreate_at_ms = now_ms() + 600;
+    }
 }
 
 static const struct zwlr_layer_surface_v1_listener layer_listener = {
@@ -929,12 +936,25 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
     .closed = on_layer_closed
 };
 
+static void clamp_overlay_to_screen(Overlay *ov) {
+    if (!ov || !ov->d) return;
+    int sw = ov->d->screen_w > 0 ? ov->d->screen_w : 1920;
+    int sh = ov->d->screen_h > 0 ? ov->d->screen_h : 1080;
+    int max_x = sw > 48 ? sw - 48 : 0;
+    int max_y = sh > 48 ? sh - 48 : 0;
+    int min_x = ov->surf_w > 48 ? -(ov->surf_w - 48) : 0;
+    int min_y = ov->surf_h > 48 ? -(ov->surf_h - 48) : 0;
+    ov->x = clamp_i(ov->x, min_x, max_x);
+    ov->y = clamp_i(ov->y, min_y, max_y);
+}
+
 static void overlay_create_wl(Overlay *ov) {
     Daemon *d = ov->d;
     if (!d->compositor || !d->layer_shell || !d->shm) return;
     if (ov->surface) return;
     if (!ov->visible || d->all_hidden) return;
 
+    clamp_overlay_to_screen(ov);
     ov->surface = wl_compositor_create_surface(d->compositor);
     uint32_t layer = d->settings.always_on_top
         ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
@@ -950,6 +970,8 @@ static void overlay_create_wl(Overlay *ov) {
         ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
     zwlr_layer_surface_v1_add_listener(ov->layer_surface, &layer_listener, ov);
     ov->configured = false;
+    ov->configured_wait_ms = now_ms();
+    ov->recreate_at_ms = 0;
     ov->need_redraw = true;
     wl_surface_commit(ov->surface);
 }
@@ -1367,17 +1389,10 @@ static void menu_handle_click(Daemon *d, double mx, double my) {
                 return;
             case MACT_ONTOP:
                 d->settings.always_on_top = !d->settings.always_on_top;
-                for (int k = 0; k < d->overlay_count; k++) {
-                    Overlay *o = d->overlays[k];
-                    if (o->layer_surface) {
-                        zwlr_layer_surface_v1_set_layer(o->layer_surface,
-                            d->settings.always_on_top ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM);
-                        wl_surface_commit(o->surface);
-                    }
-                }
+                menu_close(d);
+                overlay_repair_all(d, true);
                 schedule_save(d);
                 daemon_broadcast_state(d);
-                menu_close(d);
                 return;
             case MACT_SCALE_RESET:
                 overlay_set_scale(ov, 1.0);
@@ -1638,12 +1653,33 @@ static void on_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int3
                         int32_t sub, const char *mk, const char *md, int32_t tr) {
     (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sub; (void)mk; (void)md; (void)tr;
 }
+static void overlay_repair_all(Daemon *d, bool force_restack) {
+    if (!d || d->all_hidden) return;
+    for (int i = 0; i < d->overlay_count; i++) {
+        Overlay *ov = d->overlays[i];
+        if (!ov || !ov->visible) continue;
+        clamp_overlay_to_screen(ov);
+        if (force_restack || !ov->surface || !ov->layer_surface) {
+            overlay_destroy_wl(ov);
+            overlay_create_wl(ov);
+        } else if (!ov->configured && now_ms() - ov->configured_wait_ms > 3000) {
+            overlay_destroy_wl(ov);
+            overlay_create_wl(ov);
+        } else {
+            ov->need_redraw = true;
+            overlay_commit(ov);
+        }
+    }
+}
+
 static void on_out_mode(void *data, struct wl_output *o, uint32_t flags, int32_t w, int32_t h, int32_t ref) {
     (void)o; (void)ref;
     Daemon *d = (Daemon *)data;
     if ((flags & WL_OUTPUT_MODE_CURRENT) && w > 0 && h > 0) {
+        bool changed = (d->screen_w != w || d->screen_h != h);
         d->screen_w = w;
         d->screen_h = h;
+        if (changed) overlay_repair_all(d, false);
     }
 }
 static void on_out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
@@ -1667,11 +1703,31 @@ static void on_reg_global(void *data, struct wl_registry *reg, uint32_t name, co
     } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         d->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
     } else if (strcmp(iface, wl_output_interface.name) == 0 && !d->output) {
+        d->output_name = name;
         d->output = wl_registry_bind(reg, name, &wl_output_interface, ver < 3 ? ver : 3);
         wl_output_add_listener(d->output, &out_listener, d);
+        /* Recreate any missing surfaces after monitor hotplug / wake */
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (d->overlays[i]->visible && !d->all_hidden && !d->overlays[i]->surface) {
+                d->overlays[i]->recreate_at_ms = now_ms() + 400;
+            }
+        }
     }
 }
-static void on_reg_remove(void *d, struct wl_registry *r, uint32_t n) { (void)d; (void)r; (void)n; }
+static void on_reg_remove(void *data, struct wl_registry *r, uint32_t name) {
+    (void)r;
+    Daemon *d = (Daemon *)data;
+    if (d->output && name == d->output_name) {
+        wl_output_destroy(d->output);
+        d->output = NULL;
+        d->output_name = 0;
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (d->overlays[i]->visible && !d->all_hidden) {
+                d->overlays[i]->recreate_at_ms = now_ms() + 700;
+            }
+        }
+    }
+}
 static const struct wl_registry_listener reg_listener = { .global = on_reg_global, .global_remove = on_reg_remove };
 
 /* ---- Launcher Subprocess ---- */
@@ -1714,11 +1770,15 @@ static void daemon_broadcast_state(Daemon *d) {
 
 static void handle_ipc_line(Daemon *d, const char *line) {
     if (strcmp(line, "SHOW") == 0) {
+        overlay_repair_all(d, false);
         spawn_launcher(d, NULL, NULL);
+    } else if (strcmp(line, "REPAIR") == 0) {
+        overlay_repair_all(d, false);
     } else if (strcmp(line, "QUIT") == 0) {
         d->running = false;
     } else if (strcmp(line, "RELOAD_SETTINGS") == 0) {
         reload_settings_only(d);
+        overlay_repair_all(d, false);
     } else if (strcmp(line, "PAUSE_ALL") == 0) {
         d->all_paused = !d->all_paused;
         sd_tray_refresh(d->tray);
@@ -1826,7 +1886,7 @@ static void handle_ipc_line(Daemon *d, const char *line) {
 }
 
 /* ---- Tray Callbacks ---- */
-static void tray_open_cb(void *c) { spawn_launcher((Daemon *)c, NULL, NULL); }
+static void tray_open_cb(void *c) { overlay_repair_all((Daemon *)c, false); spawn_launcher((Daemon *)c, NULL, NULL); }
 static void tray_pause_cb(void *c) { handle_ipc_line((Daemon *)c, "PAUSE_ALL"); }
 static void tray_hide_cb(void *c)  { handle_ipc_line((Daemon *)c, "HIDE_ALL"); }
 static void tray_center_cb(void *c){ handle_ipc_line((Daemon *)c, "CENTER_ALL"); }
@@ -1976,6 +2036,37 @@ int main(int argc, char **argv) {
             } else {
                 int r = (int)(d.restack_at_ms - tnow);
                 if (r < timeout_ms) timeout_ms = r;
+            }
+        }
+
+        /* Periodic healthcheck: auto-recover any overlay surface lost/unconfigured or closed by compositor */
+        if (d.last_health_ms == 0) d.last_health_ms = tnow;
+        if (!d.all_hidden && (tnow - d.last_health_ms >= 3500)) {
+            d.last_health_ms = tnow;
+            for (int i = 0; i < d.overlay_count; i++) {
+                Overlay *ov = d.overlays[i];
+                if (!ov->visible) continue;
+                if (!ov->surface || !ov->layer_surface) {
+                    overlay_create_wl(ov);
+                } else if (!ov->configured && tnow - ov->configured_wait_ms > 3000) {
+                    overlay_destroy_wl(ov);
+                    overlay_create_wl(ov);
+                }
+            }
+        }
+        for (int i = 0; i < d.overlay_count; i++) {
+            Overlay *ov = d.overlays[i];
+            if (ov->recreate_at_ms > 0) {
+                if (tnow >= ov->recreate_at_ms) {
+                    ov->recreate_at_ms = 0;
+                    if (ov->visible && !d.all_hidden) {
+                        overlay_destroy_wl(ov);
+                        overlay_create_wl(ov);
+                    }
+                } else {
+                    int r = (int)(ov->recreate_at_ms - tnow);
+                    if (r < timeout_ms) timeout_ms = r;
+                }
             }
         }
 

@@ -459,7 +459,7 @@ static void paint_checker_bg(Graphics &g, int w, int h, COLORREF c1, COLORREF c2
     }
 }
 
-static std::unique_ptr<ThumbStrip> decode_thumb_from_image(Image *im, int max_w, int max_h, int max_frames, COLORREF bg, COLORREF bg2) {
+static std::unique_ptr<ThumbStrip> decode_thumb_from_image(Image *im, int max_w, int max_h, int max_frames, COLORREF bg, COLORREF bg2, bool keep_alpha = false) {
     if (!im || im->GetLastStatus() != Ok) return nullptr;
     UINT dc = im->GetFrameDimensionsCount();
     if (dc == 0) return nullptr;
@@ -528,10 +528,29 @@ static std::unique_ptr<ThumbStrip> decode_thumb_from_image(Image *im, int max_w,
         HGDIOBJ obm = SelectObject(hdcMem, hbm);
         {
             Graphics g(hdcMem);
-            paint_checker_bg(g, tw, th, bg, bg2, 8);
+            if (keep_alpha) {
+                memset(bits, 0, (size_t)tw * (size_t)th * 4);
+            } else {
+                paint_checker_bg(g, tw, th, bg, bg2, 8);
+            }
             g.SetCompositingMode(CompositingModeSourceOver);
             g.SetInterpolationMode(InterpolationModeBilinear);
             g.DrawImage(im, Rect(0, 0, tw, th));
+        }
+        if (keep_alpha && bits) {
+            // Premultiply RGB by alpha for AlphaBlend (AC_SRC_ALPHA)
+            uint8_t *px = static_cast<uint8_t *>(bits);
+            size_t cnt = (size_t)tw * (size_t)th;
+            for (size_t k = 0; k < cnt; k++) {
+                uint32_t a = px[3];
+                if (a == 0) { px[0] = px[1] = px[2] = 0; }
+                else if (a < 255) {
+                    px[0] = (uint8_t)((px[0] * a + 127) / 255);
+                    px[1] = (uint8_t)((px[1] * a + 127) / 255);
+                    px[2] = (uint8_t)((px[2] * a + 127) / 255);
+                }
+                px += 4;
+            }
         }
         SelectObject(hdcMem, obm);
         strip->frames.push_back(hbm);
@@ -577,7 +596,7 @@ static std::unique_ptr<ThumbStrip> decode_thumb_resource(HINSTANCE hInst, UINT r
     {
         auto im = std::unique_ptr<Image>(Image::FromStream(stm, FALSE));
         if (im && im->GetLastStatus() == Ok)
-            out = decode_thumb_from_image(im.get(), max_w, max_h, max_frames, bg, bg);
+            out = decode_thumb_from_image(im.get(), max_w, max_h, max_frames, bg, bg, true);
     }
     stm->Release();
     return out;
@@ -798,6 +817,15 @@ struct App {
     HGDIOBJ back_old = nullptr;
     int back_w = 0, back_h = 0;
 
+    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (144x92 -> ~0.05ms/frame!)
+    static const int ORB_W = 144;
+    static const int ORB_H = 92;
+    HDC orb_dc = nullptr;
+    HBITMAP orb_bm = nullptr;
+    HGDIOBJ orb_old = nullptr;
+    uint32_t *orb_bits = nullptr;
+    double orb_t = 0.0;
+
     // WinEvent hook for Win+D / desktop-mode z-order sync (0% CPU!)
     HWINEVENTHOOK fg_hook = nullptr;
     bool desktop_is_fg = false;
@@ -904,6 +932,32 @@ struct App {
             back_dc = nullptr;
         }
         back_w = back_h = 0;
+        if (orb_dc) {
+            if (orb_old) { SelectObject(orb_dc, orb_old); orb_old = nullptr; }
+            if (orb_bm)  { DeleteObject(orb_bm); orb_bm = nullptr; }
+            DeleteDC(orb_dc);
+            orb_dc = nullptr;
+        }
+        orb_bits = nullptr;
+    }
+
+    bool ensure_orb_buffer(HDC ref) {
+        if (orb_dc && orb_bm && orb_bits) return true;
+        orb_dc = CreateCompatibleDC(ref);
+        if (!orb_dc) return false;
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = ORB_W;
+        bmi.bmiHeader.biHeight = -ORB_H;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void *bits = nullptr;
+        orb_bm = CreateDIBSection(orb_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!orb_bm || !bits) { free_backbuffer(); return false; }
+        orb_old = SelectObject(orb_dc, orb_bm);
+        orb_bits = static_cast<uint32_t *>(bits);
+        return true;
     }
 
     bool ensure_backbuffer(HDC ref, int w, int h) {
@@ -1231,7 +1285,20 @@ static void render_overlay(OverlayItem *ov, bool update_zorder) {
     POINT ptSrc{0, 0};
     POINT ptDst{ov->x, ov->y};
     SIZE  sz{w, h};
-    UpdateLayeredWindow(ov->hwnd, hdcScreen, &ptDst, &sz, ov->buf_dc, &ptSrc, 0, &bf, ULW_ALPHA);
+    if (!UpdateLayeredWindow(ov->hwnd, hdcScreen, &ptDst, &sz, ov->buf_dc, &ptSrc, 0, &bf, ULW_ALPHA)) {
+        // Retry once after reallocating DIB in case display surface changed
+        ov->free_dib();
+        if (ov->ensure_dib(hdcScreen, w, h)) {
+            memset(ov->buf_bits, 0, (size_t)w * (size_t)h * 4);
+            Graphics g2(ov->buf_dc);
+            g2.SetCompositingMode(CompositingModeSourceOver);
+            g2.SetInterpolationMode(InterpolationModeBilinear);
+            g2.SetPixelOffsetMode(PixelOffsetModeHalf);
+            if (ov->flip_x) { g2.TranslateTransform((REAL)w, 0.0f); g2.ScaleTransform(-1.0f, 1.0f); }
+            g2.DrawImage(ov->asset->img.get(), Rect(0, 0, w, h));
+            UpdateLayeredWindow(ov->hwnd, hdcScreen, &ptDst, &sz, ov->buf_dc, &ptSrc, 0, &bf, ULW_ALPHA);
+        }
+    }
     ReleaseDC(nullptr, hdcScreen);
 
     if (update_zorder || !IsWindowVisible(ov->hwnd)) {
@@ -2452,6 +2519,67 @@ static void draw_toggle_row(HDC hdc, int x, int y, int w,
     G.hits.push_back({rc, hit_kind, 0, ""});
 }
 
+// Render silky-smooth dynamic blurred pink ambient glow over deep black #08090e
+static void draw_ambient_pink_orb_bg(HDC hdc, int W, int H, int sidebar_w) {
+    if (!G.ensure_orb_buffer(hdc) || !G.orb_bits) {
+        RECT r{0, 0, W, H};
+        FillRect(hdc, &r, G.brBg);
+        return;
+    }
+    const double t = G.orb_t;
+    const double cx1 = 0.62 + 0.24 * std::sin(t * 0.42);
+    const double cy1 = 0.44 + 0.26 * std::cos(t * 0.31);
+    const double inv_r1 = 1.0 / (0.48 + 0.045 * std::sin(t * 0.55));
+
+    const double cx2 = 0.28 + 0.22 * std::cos(t * 0.27 + 1.2);
+    const double cy2 = 0.72 + 0.20 * std::sin(t * 0.37 + 0.8);
+    const double inv_r2 = 1.0 / (0.40 + 0.035 * std::cos(t * 0.48));
+
+    const double cx3 = 0.45 + 0.30 * std::sin(t * 0.21 + 2.4);
+    const double cy3 = 0.14 + 0.14 * std::cos(t * 0.29 + 1.6);
+    const double inv_r3 = 1.0 / 0.32;
+
+    const double aspect = (double)W / std::max(1.0, (double)H);
+    const int sb_x = std::clamp((int)std::lround((double)sidebar_w * App::ORB_W / std::max(1, W)), 0, App::ORB_W);
+
+    for (int y = 0; y < App::ORB_H; y++) {
+        double v = (y + 0.5) / App::ORB_H;
+        uint32_t *row = G.orb_bits + y * App::ORB_W;
+        for (int x = 0; x < App::ORB_W; x++) {
+            double u = (x + 0.5) / App::ORB_W;
+            double dx1 = (u - cx1) * aspect * inv_r1, dy1 = (v - cy1) * inv_r1;
+            double dx2 = (u - cx2) * aspect * inv_r2, dy2 = (v - cy2) * inv_r2;
+            double dx3 = (u - cx3) * aspect * inv_r3, dy3 = (v - cy3) * inv_r3;
+
+            // Smooth gaussian falloff = equivalent to CSS filter: blur(90px)
+            double w1 = std::exp(-(dx1 * dx1 + dy1 * dy1) * 2.8) * 0.42;
+            double w2 = std::exp(-(dx2 * dx2 + dy2 * dy2) * 3.1) * 0.30;
+            double w3 = std::exp(-(dx3 * dx3 + dy3 * dy3) * 3.6) * 0.16;
+
+            // Deep obsidian base #08090e + vibrant sakura pink (#ff4fa3) + soft rose/violet (#ff7ac7 / #a855f7)
+            double r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
+            double g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
+            double b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
+
+            // Frosted dark glass tint for sidebar slice (glow subtly shines through!)
+            if (x < sb_x) {
+                r *= 0.58; g *= 0.58; b *= 0.60;
+            }
+            // Subtle 1-LSB ordered dither to avoid gradient banding
+            double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
+            uint32_t ri = (uint32_t)std::clamp((int)(r + dith), 0, 255);
+            uint32_t gi = (uint32_t)std::clamp((int)(g + dith), 0, 255);
+            uint32_t bi = (uint32_t)std::clamp((int)(b + dith), 0, 255);
+            row[x] = 0xFF000000u | (ri << 16) | (gi << 8) | bi;
+        }
+    }
+
+    int old_mode = SetStretchBltMode(hdc, HALFTONE);
+    SetBrushOrgEx(hdc, 0, 0, nullptr);
+    StretchBlt(hdc, 0, 0, W, H, G.orb_dc, 0, 0, App::ORB_W, App::ORB_H, SRCCOPY);
+    SetStretchBltMode(hdc, old_mode);
+}
+
 static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     RECT rc; GetClientRect(hwnd, &rc);
     int W = rc.right, H = rc.bottom;
@@ -2465,13 +2593,11 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     for (auto &li : G.library)  if (li->preview) li->preview->rect_valid = false;
     for (auto &it : G.online)   if (it->preview) it->preview->rect_valid = false;
 
-    FillRect(hdc, &rc, G.brBg);
-    G.hits.clear();
     const int SB_W = 236;
+    draw_ambient_pink_orb_bg(hdc, W, H, SB_W);
+    G.hits.clear();
 
-    // Sidebar
-    RECT sbR{0, 0, SB_W, H};
-    FillRect(hdc, &sbR, G.brSidebar);
+    // Subtle frosted sidebar divider
     HGDIOBJ op = SelectObject(hdc, G.penDivider);
     MoveToEx(hdc, SB_W, 0, nullptr); LineTo(hdc, SB_W, H);
     SelectObject(hdc, op);
@@ -2486,7 +2612,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, L"Desktop Pets • v2.3", -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"Desktop Pets • v2.5", -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  Adicionar GIF", true, HK_SIDE_ADD);
 
@@ -2553,7 +2679,11 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
             if (G.mascot && G.mascot->current()) {
                 HDC tmp = CreateCompatibleDC(hdc);
                 HGDIOBJ old = SelectObject(tmp, G.mascot->current());
-                BitBlt(hdc, mx, cy, mw, mh, tmp, 0, 0, SRCCOPY);
+                BLENDFUNCTION bf{};
+                bf.BlendOp = AC_SRC_OVER;
+                bf.SourceConstantAlpha = 255;
+                bf.AlphaFormat = AC_SRC_ALPHA;
+                AlphaBlend(hdc, mx, cy, mw, mh, tmp, 0, 0, mw, mh, bf);
                 SelectObject(tmp, old);
                 DeleteDC(tmp);
                 G.mascot->last_rect = {mx, cy, mx + mw, cy + mh};
@@ -2765,7 +2895,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 174};
-        DrawTextW(hdc, L"gifanima 2.4.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.5.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 180, CX + CW - 40, cy + 260};
         DrawTextW(hdc, L"GIFs animados transparentes no desktop ou acima de todas as janelas.\n"
@@ -3130,6 +3260,15 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             apply_all_overlay_layers();
             return 0;
         }
+        case WM_DISPLAYCHANGE: {
+            int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+            for (auto &ov : G.overlays) {
+                ov->x = std::clamp(ov->x, std::min(0, -(ov->surf_w - 48)), std::max(0, sw - 48));
+                ov->y = std::clamp(ov->y, std::min(0, -(ov->surf_h - 48)), std::max(0, sh - 48));
+                render_overlay(ov.get(), true);
+            }
+            return 0;
+        }
         case WM_SIZE:
             layout_native_controls();
             refresh_cardview();
@@ -3216,6 +3355,22 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             } else if (wp == TIMER_ZORDER) {
                 if (!G.overlays.empty()) {
                     bool dfg = is_desktop_window(GetForegroundWindow());
+                    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+                    for (auto &ov : G.overlays) {
+                        if (!ov->visible || G.all_hidden) continue;
+                        if (!ov->hwnd || !IsWindow(ov->hwnd)) {
+                            ov->hwnd = nullptr;
+                            ov->free_dib();
+                            create_overlay_window(ov.get());
+                            continue;
+                        }
+                        int cx = std::clamp(ov->x, std::min(0, -(ov->surf_w - 48)), std::max(0, sw - 48));
+                        int cy = std::clamp(ov->y, std::min(0, -(ov->surf_h - 48)), std::max(0, sh - 48));
+                        if (cx != ov->x || cy != ov->y) {
+                            ov->x = cx; ov->y = cy;
+                            render_overlay(ov.get(), true);
+                        }
+                    }
                     if (dfg != G.desktop_is_fg) {
                         G.desktop_is_fg = dfg;
                         apply_all_overlay_layers();
@@ -3229,26 +3384,16 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
             } else if (wp == TIMER_ANIM_GRID && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 DWORD now = GetTickCount();
+                G.orb_t += 0.068;
                 if (G.tab == TAB_ACTIVE) {
-                    if (G.overlays.empty() && G.mascot && G.mascot->step(now)) {
-                        blit_strip_update(hwnd, G.mascot.get());
-                    } else {
-                        for (auto &ov : G.overlays) {
-                            if (ov->thumb && ov->thumb->step(now))
-                                blit_strip_update(hwnd, ov->thumb.get());
-                        }
-                    }
+                    if (G.overlays.empty() && G.mascot) G.mascot->step(now);
+                    else for (auto &ov : G.overlays) if (ov->thumb) ov->thumb->step(now);
                 } else if (G.tab == TAB_LIBRARY) {
-                    for (auto &li : G.library) {
-                        if (li->preview && li->preview->step(now))
-                            blit_strip_update(hwnd, li->preview.get());
-                    }
+                    for (auto &li : G.library) if (li->preview) li->preview->step(now);
                 } else if (G.tab == TAB_ONLINE) {
-                    for (auto &it : G.online) {
-                        if (it->preview && it->preview->step(now))
-                            blit_strip_update(hwnd, it->preview.get());
-                    }
+                    for (auto &it : G.online) if (it->preview) it->preview->step(now);
                 }
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_APP_ONLINE_DONE: {

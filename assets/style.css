@@ -30,14 +30,33 @@ window.gifanima-overlay > *,
 @define-color accent_fg_color #081c1a;
 @define-color pink_accent #ff76b8;
 
-/* Launcher surface hierarchy */
+/* Launcher surface hierarchy — deep black base with animated blurred pink orb shining through */
 window.gifanima-launcher {
-    background-color: @window_bg_color;
+    background-color: #08090e;
+}
+
+window.gifanima-launcher toolbarview,
+window.gifanima-launcher stack,
+window.gifanima-launcher scrolledwindow,
+window.gifanima-launcher scrolledwindow > viewport,
+window.gifanima-launcher preferencespage,
+window.gifanima-launcher statuspage,
+window.gifanima-launcher headerbar,
+window.gifanima-launcher .navigation-sidebar {
+    background: transparent;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+window.gifanima-launcher .boxed-list,
+window.gifanima-launcher .boxed-list > row {
+    background-color: rgba(16, 19, 30, 0.72);
+    border-color: rgba(255, 118, 184, 0.14);
 }
 
 .gifanima-sidebar {
-    background-color: alpha(@window_fg_color, 0.03);
-    border-right: 1px solid alpha(@window_fg_color, 0.07);
+    background-color: rgba(10, 12, 19, 0.56);
+    border-right: 1px solid rgba(255, 118, 184, 0.14);
     min-width: 232px;
 }
 
@@ -80,16 +99,17 @@ window.gifanima-launcher {
 }
 
 .gifanima-card {
-    background-color: alpha(@card_bg_color, 0.92);
-    border: 1px solid alpha(@window_fg_color, 0.08);
+    background-color: rgba(18, 21, 33, 0.74);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     padding: 12px;
     transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .gifanima-card:hover {
-    border-color: alpha(@accent_color, 0.42);
-    box-shadow: 0 6px 20px alpha(#000000, 0.18);
+    background-color: rgba(26, 24, 40, 0.84);
+    border-color: alpha(@pink_accent, 0.48);
+    box-shadow: 0 8px 24px rgba(255, 79, 163, 0.14);
 }
 
 .gifanima-thumb-well {
