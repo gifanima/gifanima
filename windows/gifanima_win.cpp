@@ -49,27 +49,27 @@
 
 using namespace Gdiplus;
 
-// ---- Modern Dark Palette (teal + subtle pink accent harmonizing with new chibi logo) ----
-static const COLORREF CLR_BG         = RGB(13, 16, 24);    // #0d1018
-static const COLORREF CLR_SIDEBAR    = RGB(18, 22, 33);    // #121621
-static const COLORREF CLR_CARD       = RGB(24, 29, 43);    // #181d2b
-static const COLORREF CLR_CARD_HOV   = RGB(32, 38, 56);    // #202638
-static const COLORREF CLR_INPUT      = RGB(20, 24, 36);    // #141824
-static const COLORREF CLR_WELL       = RGB(15, 19, 28);    // #0f131c
-static const COLORREF CLR_WELL_CHK   = RGB(22, 27, 40);    // subtle checkerboard
-static const COLORREF CLR_BORDER     = RGB(44, 52, 74);    // #2c344a
-static const COLORREF CLR_DIVIDER    = RGB(32, 38, 55);
-static const COLORREF CLR_BTN_DARK   = RGB(36, 43, 62);
-static const COLORREF CLR_PILL_BG    = RGB(26, 31, 46);
-static const COLORREF CLR_TRACK_BG   = RGB(52, 60, 82);
-static const COLORREF CLR_TEXT       = RGB(240, 243, 249);
-static const COLORREF CLR_TEXT_DARK  = RGB(8, 22, 22);
-static const COLORREF CLR_MUTED      = RGB(144, 154, 178);
-static const COLORREF CLR_ACCENT     = RGB(47, 179, 167);  // #2fb3a7
-static const COLORREF CLR_ACCENT_HI  = RGB(79, 209, 197);  // #4fd1c5
-static const COLORREF CLR_ACCENT_DIM = RGB(22, 58, 58);
-static const COLORREF CLR_PINK       = RGB(255, 118, 184); // #ff76b8 logo accent
-static const COLORREF CLR_PINK_DIM   = RGB(66, 30, 50);
+// ---- Modern Dark Sakura Pink Palette (obsidian base + vibrant pink theme) ----
+static const COLORREF CLR_BG         = RGB(8, 9, 14);      // #08090e
+static const COLORREF CLR_SIDEBAR    = RGB(13, 11, 20);    // #0d0b14
+static const COLORREF CLR_CARD       = RGB(22, 18, 34);    // #161222
+static const COLORREF CLR_CARD_HOV   = RGB(34, 24, 48);    // #221830
+static const COLORREF CLR_INPUT      = RGB(17, 14, 27);    // #110e1b
+static const COLORREF CLR_WELL       = RGB(12, 10, 18);    // #0c0a12
+static const COLORREF CLR_WELL_CHK   = RGB(21, 16, 30);    // subtle pink-tinted checker
+static const COLORREF CLR_BORDER     = RGB(64, 42, 68);    // subtle rose border
+static const COLORREF CLR_DIVIDER    = RGB(46, 30, 52);
+static const COLORREF CLR_BTN_DARK   = RGB(38, 28, 50);
+static const COLORREF CLR_PILL_BG    = RGB(28, 20, 40);
+static const COLORREF CLR_TRACK_BG   = RGB(62, 44, 72);
+static const COLORREF CLR_TEXT       = RGB(255, 245, 250); // soft warm white
+static const COLORREF CLR_TEXT_DARK  = RGB(255, 245, 250); // crisp white on deep pink btn
+static const COLORREF CLR_MUTED      = RGB(178, 152, 178);
+static const COLORREF CLR_ACCENT     = RGB(255, 79, 160);  // #ff4fa0 primary pink
+static const COLORREF CLR_ACCENT_HI  = RGB(255, 140, 200); // #ff8cc8 bright sakura pink
+static const COLORREF CLR_ACCENT_DIM = RGB(74, 24, 52);    // #4a1834 soft pink tint
+static const COLORREF CLR_PINK       = RGB(255, 126, 192); // #ff7ec0
+static const COLORREF CLR_PINK_DIM   = RGB(74, 24, 52);
 static const COLORREF CLR_WARN       = RGB(246, 173, 85);
 static const COLORREF CLR_WARN_DIM   = RGB(72, 50, 24);
 
@@ -817,14 +817,16 @@ struct App {
     HGDIOBJ back_old = nullptr;
     int back_w = 0, back_h = 0;
 
-    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (144x92 -> ~0.05ms/frame!)
-    static const int ORB_W = 144;
-    static const int ORB_H = 92;
+    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (cached 96x60!)
+    static const int ORB_W = 96;
+    static const int ORB_H = 60;
     HDC orb_dc = nullptr;
     HBITMAP orb_bm = nullptr;
     HGDIOBJ orb_old = nullptr;
     uint32_t *orb_bits = nullptr;
     double orb_t = 0.0;
+    double orb_last_t = -1.0;
+    int orb_last_w = 0, orb_last_h = 0, orb_last_sb = 0;
 
     // WinEvent hook for Win+D / desktop-mode z-order sync (0% CPU!)
     HWINEVENTHOOK fg_hook = nullptr;
@@ -2526,51 +2528,57 @@ static void draw_ambient_pink_orb_bg(HDC hdc, int W, int H, int sidebar_w) {
         FillRect(hdc, &r, G.brBg);
         return;
     }
-    const double t = G.orb_t;
-    const double cx1 = 0.62 + 0.24 * std::sin(t * 0.42);
-    const double cy1 = 0.44 + 0.26 * std::cos(t * 0.31);
-    const double inv_r1 = 1.0 / (0.48 + 0.045 * std::sin(t * 0.55));
+    if (G.orb_t != G.orb_last_t || W != G.orb_last_w || H != G.orb_last_h || sidebar_w != G.orb_last_sb) {
+        G.orb_last_t = G.orb_t;
+        G.orb_last_w = W;
+        G.orb_last_h = H;
+        G.orb_last_sb = sidebar_w;
+        const double t = G.orb_t;
+        const double cx1 = 0.62 + 0.24 * std::sin(t * 0.42);
+        const double cy1 = 0.44 + 0.26 * std::cos(t * 0.31);
+        const double r1  = 0.48 + 0.045 * std::sin(t * 0.55);
+        const double k1  = 2.8 / (r1 * r1);
 
-    const double cx2 = 0.28 + 0.22 * std::cos(t * 0.27 + 1.2);
-    const double cy2 = 0.72 + 0.20 * std::sin(t * 0.37 + 0.8);
-    const double inv_r2 = 1.0 / (0.40 + 0.035 * std::cos(t * 0.48));
+        const double cx2 = 0.28 + 0.22 * std::cos(t * 0.27 + 1.2);
+        const double cy2 = 0.72 + 0.20 * std::sin(t * 0.37 + 0.8);
+        const double r2  = 0.40 + 0.035 * std::cos(t * 0.48);
+        const double k2  = 3.1 / (r2 * r2);
 
-    const double cx3 = 0.45 + 0.30 * std::sin(t * 0.21 + 2.4);
-    const double cy3 = 0.14 + 0.14 * std::cos(t * 0.29 + 1.6);
-    const double inv_r3 = 1.0 / 0.32;
+        const double cx3 = 0.45 + 0.30 * std::sin(t * 0.21 + 2.4);
+        const double cy3 = 0.14 + 0.14 * std::cos(t * 0.29 + 1.6);
+        const double k3  = 3.6 / (0.32 * 0.32);
 
-    const double aspect = (double)W / std::max(1.0, (double)H);
-    const int sb_x = std::clamp((int)std::lround((double)sidebar_w * App::ORB_W / std::max(1, W)), 0, App::ORB_W);
+        const double aspect = (double)W / std::max(1.0, (double)H);
+        const double a2 = aspect * aspect;
+        const int sb_x = std::clamp((int)std::lround((double)sidebar_w * App::ORB_W / std::max(1, W)), 0, App::ORB_W);
 
-    for (int y = 0; y < App::ORB_H; y++) {
-        double v = (y + 0.5) / App::ORB_H;
-        uint32_t *row = G.orb_bits + y * App::ORB_W;
-        for (int x = 0; x < App::ORB_W; x++) {
-            double u = (x + 0.5) / App::ORB_W;
-            double dx1 = (u - cx1) * aspect * inv_r1, dy1 = (v - cy1) * inv_r1;
-            double dx2 = (u - cx2) * aspect * inv_r2, dy2 = (v - cy2) * inv_r2;
-            double dx3 = (u - cx3) * aspect * inv_r3, dy3 = (v - cy3) * inv_r3;
+        for (int y = 0; y < App::ORB_H; y++) {
+            double v = (y + 0.5) / App::ORB_H;
+            double dy1 = (v - cy1) * (v - cy1);
+            double dy2 = (v - cy2) * (v - cy2);
+            double dy3 = (v - cy3) * (v - cy3);
+            uint32_t *row = G.orb_bits + y * App::ORB_W;
+            for (int x = 0; x < App::ORB_W; x++) {
+                double u = (x + 0.5) / App::ORB_W;
+                double dx1 = (u - cx1) * (u - cx1) * a2;
+                double dx2 = (u - cx2) * (u - cx2) * a2;
+                double dx3 = (u - cx3) * (u - cx3) * a2;
 
-            // Smooth gaussian falloff = equivalent to CSS filter: blur(90px)
-            double w1 = std::exp(-(dx1 * dx1 + dy1 * dy1) * 2.8) * 0.42;
-            double w2 = std::exp(-(dx2 * dx2 + dy2 * dy2) * 3.1) * 0.30;
-            double w3 = std::exp(-(dx3 * dx3 + dy3 * dy3) * 3.6) * 0.16;
+                double w1 = std::exp(-(dx1 + dy1) * k1) * 0.42;
+                double w2 = std::exp(-(dx2 + dy2) * k2) * 0.30;
+                double w3 = std::exp(-(dx3 + dy3) * k3) * 0.16;
 
-            // Deep obsidian base #08090e + vibrant sakura pink (#ff4fa3) + soft rose/violet (#ff7ac7 / #a855f7)
-            double r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
-            double g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
-            double b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
+                double r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
+                double g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
+                double b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
 
-            // Frosted dark glass tint for sidebar slice (glow subtly shines through!)
-            if (x < sb_x) {
-                r *= 0.58; g *= 0.58; b *= 0.60;
+                if (x < sb_x) { r *= 0.58; g *= 0.58; b *= 0.60; }
+                double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
+                uint32_t ri = (uint32_t)std::clamp((int)(r + dith), 0, 255);
+                uint32_t gi = (uint32_t)std::clamp((int)(g + dith), 0, 255);
+                uint32_t bi = (uint32_t)std::clamp((int)(b + dith), 0, 255);
+                row[x] = 0xFF000000u | (ri << 16) | (gi << 8) | bi;
             }
-            // Subtle 1-LSB ordered dither to avoid gradient banding
-            double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
-            uint32_t ri = (uint32_t)std::clamp((int)(r + dith), 0, 255);
-            uint32_t gi = (uint32_t)std::clamp((int)(g + dith), 0, 255);
-            uint32_t bi = (uint32_t)std::clamp((int)(b + dith), 0, 255);
-            row[x] = 0xFF000000u | (ri << 16) | (gi << 8) | bi;
         }
     }
 
@@ -2612,7 +2620,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, L"Desktop Pets • v2.5", -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, L"Desktop Pets • v2.5.2", -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  Adicionar GIF", true, HK_SIDE_ADD);
 
@@ -2895,7 +2903,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 174};
-        DrawTextW(hdc, L"gifanima 2.5.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.5.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 180, CX + CW - 40, cy + 260};
         DrawTextW(hdc, L"GIFs animados transparentes no desktop ou acima de todas as janelas.\n"
@@ -2986,7 +2994,7 @@ static void switch_tab(LauncherTab t) {
 
 static void start_launcher_anim_timer() {
     if (G.launcher && !G.launcher_anim_on) {
-        SetTimer(G.launcher, TIMER_ANIM_GRID, 70, nullptr);
+        SetTimer(G.launcher, TIMER_ANIM_GRID, 120, nullptr);
         G.launcher_anim_on = true;
     }
 }
@@ -3384,16 +3392,18 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
             } else if (wp == TIMER_ANIM_GRID && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 DWORD now = GetTickCount();
-                G.orb_t += 0.068;
+                bool active_wnd = (GetForegroundWindow() == hwnd);
+                if (active_wnd) G.orb_t += 0.12;
+                bool dirty = active_wnd;
                 if (G.tab == TAB_ACTIVE) {
-                    if (G.overlays.empty() && G.mascot) G.mascot->step(now);
-                    else for (auto &ov : G.overlays) if (ov->thumb) ov->thumb->step(now);
+                    if (G.overlays.empty() && G.mascot) dirty |= G.mascot->step(now);
+                    else for (auto &ov : G.overlays) if (ov->thumb) dirty |= ov->thumb->step(now);
                 } else if (G.tab == TAB_LIBRARY) {
-                    for (auto &li : G.library) if (li->preview) li->preview->step(now);
+                    for (auto &li : G.library) if (li->preview) dirty |= li->preview->step(now);
                 } else if (G.tab == TAB_ONLINE) {
-                    for (auto &it : G.online) if (it->preview) it->preview->step(now);
+                    for (auto &it : G.online) if (it->preview) dirty |= it->preview->step(now);
                 }
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (dirty) InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         case WM_APP_ONLINE_DONE: {
@@ -3599,11 +3609,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     G.hIconSm   = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, 0);
     G.hIconTray = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, 0);
 
-    G.fTitle = CreateFontW(-21, 0, 0, 0, FW_BOLD,     0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.fSub   = CreateFontW(-14, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.fBody  = CreateFontW(-13, 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.fBold  = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    G.fSm    = CreateFontW(-11, 0, 0, 0, FW_NORMAL,   0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    // Prefer Windows 11 crisp modern font, clean fallback to Segoe UI on Windows 10
+    auto make_font = [](int h, int w, const wchar_t *primary, const wchar_t *fallback) -> HFONT {
+        HFONT f = CreateFontW(h, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, primary);
+        if (!f) f = CreateFontW(h, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, fallback);
+        return f;
+    };
+    G.fTitle = make_font(-23, FW_BOLD,     L"Segoe UI Variable Display", L"Segoe UI");
+    G.fSub   = make_font(-14, FW_SEMIBOLD, L"Segoe UI Variable Text",    L"Segoe UI");
+    G.fBody  = make_font(-13, FW_NORMAL,   L"Segoe UI Variable Text",    L"Segoe UI");
+    G.fBold  = make_font(-13, FW_SEMIBOLD, L"Segoe UI Variable Text",    L"Segoe UI");
+    G.fSm    = make_font(-11, FW_MEDIUM,   L"Segoe UI Variable Small",   L"Segoe UI");
 
     WNDCLASSEXW wco{};
     wco.cbSize = sizeof(wco);

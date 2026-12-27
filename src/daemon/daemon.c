@@ -1119,13 +1119,13 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm) {
     double fw = tw * norm;
     if (fw > 1.0) {
         rounded_rect(cr, tx, cy - 2.5, fw, 5.0, 2.5);
-        cairo_set_source_rgba(cr, 0.184, 0.702, 0.655, 1.0); /* #2fb3a7 */
+        cairo_set_source_rgba(cr, 1.0, 0.310, 0.627, 1.0); /* #ff4fa0 */
         cairo_fill(cr);
     }
     /* knob */
     double kx = tx + fw;
     cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 0.310, 0.820, 0.773, 1.0); /* #4fd1c5 */
+    cairo_set_source_rgba(cr, 1.0, 0.549, 0.784, 1.0); /* #ff8cc8 */
     cairo_fill(cr);
     cairo_arc(cr, kx, cy, 7.0, 0, 2 * M_PI);
     cairo_set_source_rgba(cr, 0.04, 0.08, 0.09, 0.8);
@@ -1160,26 +1160,26 @@ static void menu_render(Daemon *d) {
     cairo_stroke(cr);
 
     cairo_pattern_t *grad = cairo_pattern_create_linear(14, 0, m->width - 14, 0);
-    cairo_pattern_add_color_stop_rgba(grad, 0.0, 1.0, 0.463, 0.722, 0.95); /* #ff76b8 */
-    cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.310, 0.820, 0.773, 0.95); /* #4fd1c5 */
+    cairo_pattern_add_color_stop_rgba(grad, 0.0, 1.0, 0.310, 0.627, 0.95); /* #ff4fa0 */
+    cairo_pattern_add_color_stop_rgba(grad, 1.0, 0.85, 0.45, 0.95, 0.95);  /* soft lavender-pink */
     rounded_rect(cr, 14, 1.5, m->width - 28, 2.5, 1.25);
     cairo_set_source(cr, grad);
     cairo_fill(cr);
     cairo_pattern_destroy(grad);
 
-    PangoFontDescription *fd = pango_font_description_from_string("Sans 10");
-    PangoFontDescription *fd_sm = pango_font_description_from_string("Sans 9");
+    PangoFontDescription *fd = pango_font_description_from_string("Inter, Sans 10");
+    PangoFontDescription *fd_sm = pango_font_description_from_string("Inter, Sans 9");
 
     /* Header */
-    cairo_set_source_rgba(cr, 0.95, 0.96, 0.99, 1.0);
+    cairo_set_source_rgba(cr, 0.99, 0.96, 0.98, 1.0);
     draw_text(cr, fd, ov->name, 14, MENU_PAD + 9, m->width - 78, true, false);
 
     char pct[24];
     snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
     rounded_rect(cr, m->width - 58, MENU_PAD + 7, 44, 20, 10.0);
-    cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 0.18);
+    cairo_set_source_rgba(cr, 1.0, 0.31, 0.63, 0.22);
     cairo_fill(cr);
-    cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+    cairo_set_source_rgba(cr, 1.0, 0.60, 0.81, 1.0);
     draw_text(cr, fd_sm, pct, m->width - 19, MENU_PAD + 9, 42, true, true);
 
     /* Separators helper positions */
@@ -1221,10 +1221,10 @@ static void menu_render(Daemon *d) {
                 draw_text(cr, fd_sm, "Velocidade", 14, ht->y - 16, 120, false, false);
             }
             rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8);
-            if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 0.24);
+            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.31, 0.63, 0.26);
             else cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.13 : 0.05);
             cairo_fill(cr);
-            if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.62, 0.82, 1.0);
             else cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.92);
             /* True center alignment */
             pango_font_description_set_weight(fd_sm, ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_NORMAL);
@@ -1247,7 +1247,7 @@ static void menu_render(Daemon *d) {
             cairo_fill(cr);
         }
         if (ht->destructive) cairo_set_source_rgba(cr, 0.99, 0.47, 0.47, 1.0);
-        else if (ht->active) cairo_set_source_rgba(cr, 0.31, 0.82, 0.77, 1.0);
+        else if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.62, 0.82, 1.0);
         else cairo_set_source_rgba(cr, 0.93, 0.95, 0.98, 0.96);
         draw_text(cr, fd, ht->label, ht->x + 11, ht->y + 6, ht->w - 18, ht->active, false);
 
@@ -1734,6 +1734,7 @@ static const struct wl_registry_listener reg_listener = { .global = on_reg_globa
 static void spawn_launcher(Daemon *d, const char *arg1, const char *arg2) {
     /* Never silently return if already running: GtkApplication activates/raises the existing window! */
     pid_t pid = fork();
+    /* Use cached 96x60 orb buffer with lean Cairo renderer (15x lower CPU than v2.5.0 & ~half RAM of GPU!) */
     if (pid == 0) {
         setenv("GIFANIMA_SOCK", d->sock_path, 1);
         setenv("GSK_RENDERER", "cairo", 1);

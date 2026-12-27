@@ -20,61 +20,85 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
     malloc_trim(0);
 }
 
-/* ---- Dynamic Blurred Pink Ambient Orb Background (pure Cairo, ~15 FPS, <0.5% CPU) ---- */
+/* ---- Dynamic Blurred Pink Ambient Orb Background (cached 96x60 gaussian buffer) ---- */
+#define ORB_W 96
+#define ORB_H 60
 static guint g_orb_timer_id = 0;
 static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
+static double g_orb_last_t = -1.0;
+static int g_orb_last_w = 0, g_orb_last_h = 0;
+static uint32_t g_orb_px[ORB_W * ORB_H];
+static cairo_surface_t *g_orb_surf = NULL;
+
+static void render_orb_surface(int view_w, int view_h) {
+    if (!g_orb_surf) {
+        g_orb_surf = cairo_image_surface_create_for_data(
+            (unsigned char *)g_orb_px, CAIRO_FORMAT_RGB24, ORB_W, ORB_H, ORB_W * 4);
+    }
+    if (g_orb_t == g_orb_last_t && view_w == g_orb_last_w && view_h == g_orb_last_h) {
+        return; /* Cached! Zero math on hover/button repaints */
+    }
+    g_orb_last_t = g_orb_t;
+    g_orb_last_w = view_w;
+    g_orb_last_h = view_h;
+
+    double t = g_orb_t;
+    double cx1 = 0.62 + 0.24 * sin(t * 0.42);
+    double cy1 = 0.44 + 0.26 * cos(t * 0.31);
+    double k1  = 2.8 / ((0.48 + 0.045 * sin(t * 0.55)) * (0.48 + 0.045 * sin(t * 0.55)));
+
+    double cx2 = 0.28 + 0.22 * cos(t * 0.27 + 1.2);
+    double cy2 = 0.72 + 0.20 * sin(t * 0.37 + 0.8);
+    double k2  = 3.1 / ((0.40 + 0.035 * cos(t * 0.48)) * (0.40 + 0.035 * cos(t * 0.48)));
+
+    double cx3 = 0.45 + 0.30 * sin(t * 0.21 + 2.4);
+    double cy3 = 0.14 + 0.14 * cos(t * 0.29 + 1.6);
+    double k3  = 3.6 / (0.32 * 0.32);
+
+    double aspect = (double)view_w / (double)(view_h > 0 ? view_h : 1);
+    double a2 = aspect * aspect;
+    cairo_surface_flush(g_orb_surf);
+    for (int y = 0; y < ORB_H; y++) {
+        double v = (y + 0.5) / (double)ORB_H;
+        double dy1 = (v - cy1) * (v - cy1);
+        double dy2 = (v - cy2) * (v - cy2);
+        double dy3 = (v - cy3) * (v - cy3);
+        uint32_t *row = g_orb_px + y * ORB_W;
+        for (int x = 0; x < ORB_W; x++) {
+            double u = (x + 0.5) / (double)ORB_W;
+            double dx1 = (u - cx1) * (u - cx1) * a2;
+            double dx2 = (u - cx2) * (u - cx2) * a2;
+            double dx3 = (u - cx3) * (u - cx3) * a2;
+
+            double w1 = exp(-(dx1 + dy1) * k1) * 0.42;
+            double w2 = exp(-(dx2 + dy2) * k2) * 0.30;
+            double w3 = exp(-(dx3 + dy3) * k3) * 0.16;
+
+            double r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
+            double g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
+            double b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
+
+            double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
+            uint32_t ri = (uint32_t)CLAMP((int)(r + dith), 0, 255);
+            uint32_t gi = (uint32_t)CLAMP((int)(g + dith), 0, 255);
+            uint32_t bi = (uint32_t)CLAMP((int)(b + dith), 0, 255);
+            row[x] = (ri << 16) | (gi << 8) | bi;
+        }
+    }
+    cairo_surface_mark_dirty(g_orb_surf);
+}
 
 static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
     (void)area; (void)user_data;
     if (width <= 0 || height <= 0) return;
-    double w = (double)width;
-    double h = (double)height;
-    double ref = w > h ? w : h;
-
-    /* Deep black/obsidian base */
-    cairo_set_source_rgb(cr, 0.031, 0.035, 0.055); /* #08090e */
+    render_orb_surface(width, height);
+    cairo_save(cr);
+    cairo_scale(cr, (double)width / (double)ORB_W, (double)height / (double)ORB_H);
+    cairo_set_source_surface(cr, g_orb_surf, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
     cairo_paint(cr);
-
-    double t = g_orb_t;
-
-    /* Orb 1: primary glowing sakura/magenta blurred circle drifting smoothly */
-    double cx1 = w * (0.62 + 0.24 * sin(t * 0.42));
-    double cy1 = h * (0.44 + 0.26 * cos(t * 0.31));
-    double r1  = ref * (0.48 + 0.045 * sin(t * 0.55));
-    cairo_pattern_t *p1 = cairo_pattern_create_radial(cx1, cy1, 0.0, cx1, cy1, r1);
-    cairo_pattern_add_color_stop_rgba(p1, 0.00, 1.00, 0.31, 0.64, 0.34); /* #ff4fa3 */
-    cairo_pattern_add_color_stop_rgba(p1, 0.32, 0.85, 0.16, 0.52, 0.19);
-    cairo_pattern_add_color_stop_rgba(p1, 0.64, 0.45, 0.07, 0.32, 0.06);
-    cairo_pattern_add_color_stop_rgba(p1, 1.00, 0.03, 0.03, 0.06, 0.00);
-    cairo_set_source(cr, p1);
-    cairo_paint(cr);
-    cairo_pattern_destroy(p1);
-
-    /* Orb 2: secondary soft rose/violet blurred circle orbiting out-of-phase */
-    double cx2 = w * (0.28 + 0.22 * cos(t * 0.27 + 1.2));
-    double cy2 = h * (0.72 + 0.20 * sin(t * 0.37 + 0.8));
-    double r2  = ref * (0.39 + 0.035 * cos(t * 0.48));
-    cairo_pattern_t *p2 = cairo_pattern_create_radial(cx2, cy2, 0.0, cx2, cy2, r2);
-    cairo_pattern_add_color_stop_rgba(p2, 0.00, 1.00, 0.48, 0.78, 0.25); /* #ff7ac7 */
-    cairo_pattern_add_color_stop_rgba(p2, 0.36, 0.62, 0.18, 0.68, 0.12);
-    cairo_pattern_add_color_stop_rgba(p2, 0.70, 0.28, 0.07, 0.38, 0.03);
-    cairo_pattern_add_color_stop_rgba(p2, 1.00, 0.03, 0.03, 0.06, 0.00);
-    cairo_set_source(cr, p2);
-    cairo_paint(cr);
-    cairo_pattern_destroy(p2);
-
-    /* Orb 3: subtle ambient highlight drifting across top edge */
-    double cx3 = w * (0.45 + 0.30 * sin(t * 0.21 + 2.4));
-    double cy3 = h * (0.14 + 0.14 * cos(t * 0.29 + 1.6));
-    double r3  = ref * 0.30;
-    cairo_pattern_t *p3 = cairo_pattern_create_radial(cx3, cy3, 0.0, cx3, cy3, r3);
-    cairo_pattern_add_color_stop_rgba(p3, 0.00, 1.00, 0.46, 0.72, 0.13);
-    cairo_pattern_add_color_stop_rgba(p3, 0.50, 0.72, 0.20, 0.52, 0.04);
-    cairo_pattern_add_color_stop_rgba(p3, 1.00, 0.03, 0.03, 0.06, 0.00);
-    cairo_set_source(cr, p3);
-    cairo_paint(cr);
-    cairo_pattern_destroy(p3);
+    cairo_restore(cr);
 }
 
 static gboolean on_orb_tick(gpointer user_data) {
@@ -83,8 +107,10 @@ static gboolean on_orb_tick(gpointer user_data) {
         g_orb_timer_id = 0;
         return G_SOURCE_REMOVE;
     }
-    if (g_orb_area && gtk_widget_get_mapped(g_orb_area)) {
-        g_orb_t += 0.066;
+    /* Pause ambient animation when hidden/unfocused to keep CPU near 0% */
+    if (g_orb_area && gtk_widget_get_mapped(g_orb_area) &&
+        app->launcher_window && gtk_window_is_active(GTK_WINDOW(app->launcher_window))) {
+        g_orb_t += 0.14;
         gtk_widget_queue_draw(g_orb_area);
     }
     return G_SOURCE_CONTINUE;
@@ -98,6 +124,10 @@ void launcher_shutdown_previews(AppState *app) {
     if (g_orb_area) {
         g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
         g_orb_area = NULL;
+    }
+    if (g_orb_surf) {
+        cairo_surface_destroy(g_orb_surf);
+        g_orb_surf = NULL;
     }
     if (!app) return;
     if (app->active_previews) {
@@ -1475,7 +1505,7 @@ static GtkWidget *build_about_page(AppState *app) {
     GtkWidget *sp = adw_status_page_new();
     adw_status_page_set_title(ADW_STATUS_PAGE(sp), "gifanima");
     adw_status_page_set_description(ADW_STATUS_PAGE(sp),
-        "Versão 2.5.0 • Ultra-Low RAM Wayland Engine + Linux AppImage\n"
+        "Versão 2.5.2 • Ultra-Low RAM Wayland Engine + Linux AppImage\n"
         "Somente GIFs animados transparentes, modo Desktop ou Overlay.\n\n"
         "6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.");
     char *ic128 = config_find_asset(app, "icons/hicolor/128x128/apps/gifanima.png");
@@ -1725,6 +1755,8 @@ void launcher_build(AppState *app) {
     gtk_widget_set_vexpand(right, TRUE);
     GtkWidget *hbar = adw_header_bar_new();
     adw_header_bar_set_show_title(ADW_HEADER_BAR(hbar), FALSE);
+    /* Hide duplicate tiny app icon injected by system gtk-decoration-layout=icon:... */
+    adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(hbar), ":minimize,maximize,close");
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(right), hbar);
 
     app->view_stack = ADW_VIEW_STACK(adw_view_stack_new());
@@ -1751,7 +1783,7 @@ void launcher_build(AppState *app) {
     gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
 
     if (g_orb_timer_id) g_source_remove(g_orb_timer_id);
-    g_orb_timer_id = g_timeout_add(66, on_orb_tick, app);
+    g_orb_timer_id = g_timeout_add(160, on_orb_tick, app);
 
     adw_toast_overlay_set_child(app->toast_overlay, bg_overlay);
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), GTK_WIDGET(app->toast_overlay));
