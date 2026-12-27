@@ -1,13 +1,16 @@
 #include "resource.h"
 #include <windows.h>
 
-IDI_APP_ICON   ICON   "gifanima.ico"
-IDR_MASCOT_GIF RCDATA "mascot.gif"
+IDI_APP_ICON     ICON   "gifanima.ico"
+IDR_MASCOT_GIF   RCDATA "mascot.gif"
+IDR_FONT_DISPLAY RCDATA "../assets/fonts/BricolageGrotesque-Bold.ttf"
+IDR_FONT_UI_REG  RCDATA "../assets/fonts/PlusJakartaSans-Regular.ttf"
+IDR_FONT_UI_SEMI RCDATA "../assets/fonts/PlusJakartaSans-SemiBold.ttf"
 1 RT_MANIFEST "gifanima.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2,5,4,0
- PRODUCTVERSION 2,5,4,0
+ FILEVERSION 2,6,0,0
+ PRODUCTVERSION 2,6,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS__WINDOWS32
@@ -20,11 +23,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "gifanima"
             VALUE "FileDescription", "gifanima - GIFs Animados Transparentes na Tela"
-            VALUE "FileVersion", "2.5.4"
+            VALUE "FileVersion", "2.6.0"
             VALUE "InternalName", "gifanima"
             VALUE "OriginalFilename", "gifanima.exe"
             VALUE "ProductName", "gifanima"
-            VALUE "ProductVersion", "2.5.4"
+            VALUE "ProductVersion", "2.6.0"
         END
     END
     BLOCK "VarFileInfo"

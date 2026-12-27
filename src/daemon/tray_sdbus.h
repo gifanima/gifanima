@@ -14,6 +14,7 @@ typedef struct {
     bool (*get_all_paused)(void *ctx);
     bool (*get_all_hidden)(void *ctx);
     int  (*get_overlay_count)(void *ctx);
+    int  (*get_lang)(void *ctx);
 } SdTrayCallbacks;
 
 SdTray *sd_tray_new(const char *icon_png_path, const char *assets_dir, const SdTrayCallbacks *cbs, void *ctx);

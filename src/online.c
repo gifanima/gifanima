@@ -704,6 +704,13 @@ static gint64 json_int_safe(JsonObject *o, const char *k, gint64 def) {
 static void on_safebooru_response(GObject *src, GAsyncResult *res, gpointer user_data);
 static char *encode_tags_query(const char *raw);
 
+static void send_msg_if_valid(AppState *app, const char *url, GCancellable *canc, GAsyncReadyCallback cb, gpointer ud) {
+    SoupMessage *msg = soup_message_new("GET", url);
+    if (!msg) return;
+    soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT, canc, cb, ud);
+    g_object_unref(msg);
+}
+
 static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, gpointer user_data) {
     SoupSession *sess = SOUP_SESSION(src);
     FetchCtx *ctx = (FetchCtx *)user_data;
@@ -737,11 +744,13 @@ static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, 
         g_free(enc);
         g_free(best_tag);
         SoupMessage *msg = soup_message_new("GET", url);
-        soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
-                                         app->online_cancellable, on_safebooru_response, ctx);
-        g_object_unref(msg);
         g_free(url);
-        return;
+        if (msg) {
+            soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
+                                             app->online_cancellable, on_safebooru_response, ctx);
+            g_object_unref(msg);
+            return;
+        }
     }
     g_free(best_tag);
     app->online_loading = false;
@@ -813,7 +822,7 @@ static void on_safebooru_response(GObject *src, GAsyncResult *res, gpointer user
     app->online_loading = false;
     if (!bytes) {
         if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-            launcher_toast(app, "Não foi possível conectar ao Safebooru");
+            launcher_toast(app, tr_lang(app->settings.lang, STR_TOAST_CONN_ERR));
         }
         if (err) g_error_free(err);
         fetch_ctx_free(ctx);
@@ -873,11 +882,14 @@ static void on_safebooru_response(GObject *src, GAsyncResult *res, gpointer user
         char *ac_url = g_strdup_printf("https://safebooru.org/autocomplete.php?q=%s", enc);
         g_free(enc);
         SoupMessage *msg = soup_message_new("GET", ac_url);
-        soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
-                                         app->online_cancellable, on_safebooru_autocomplete_response, ctx);
-        g_object_unref(msg);
         g_free(ac_url);
-        return;
+        if (msg) {
+            soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
+                                             app->online_cancellable, on_safebooru_autocomplete_response, ctx);
+            g_object_unref(msg);
+            return;
+        }
+        app->online_loading = false;
     }
 
     launcher_refresh_online_ui(app);
@@ -902,7 +914,7 @@ static void on_danbooru_response(GObject *src, GAsyncResult *res, gpointer user_
     app->online_loading = false;
     if (!bytes) {
         if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-            launcher_toast(app, "Não foi possível conectar ao Danbooru");
+            launcher_toast(app, tr_lang(app->settings.lang, STR_TOAST_CONN_ERR));
         }
         if (err) g_error_free(err);
         fetch_ctx_free(ctx);
@@ -975,7 +987,7 @@ static void on_nekos_response(GObject *src, GAsyncResult *res, gpointer user_dat
     app->online_loading = false;
     if (!bytes) {
         if (err && !g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
-            launcher_toast(app, "Não foi possível conectar ao nekos.best");
+            launcher_toast(app, tr_lang(app->settings.lang, STR_TOAST_CONN_ERR));
         }
         if (err) g_error_free(err);
         fetch_ctx_free(ctx);
@@ -1159,10 +1171,11 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         ctx->start_idx = start_idx;
 
         SoupMessage *msg = soup_message_new("GET", url);
+        g_free(url);
+        if (!msg) { app->online_loading = false; fetch_ctx_free(ctx); launcher_refresh_online_ui(app); return; }
         soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
                                          app->online_cancellable, on_safebooru_response, ctx);
         g_object_unref(msg);
-        g_free(url);
         return;
     }
 
@@ -1184,10 +1197,11 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         ctx->start_idx = start_idx;
 
         SoupMessage *msg = soup_message_new("GET", url);
+        g_free(url);
+        if (!msg) { app->online_loading = false; fetch_ctx_free(ctx); launcher_refresh_online_ui(app); return; }
         soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
                                          app->online_cancellable, on_danbooru_response, ctx);
         g_object_unref(msg);
-        g_free(url);
         return;
     }
 
@@ -1235,10 +1249,11 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         g_free(ep);
 
         SoupMessage *msg = soup_message_new("GET", url);
+        g_free(url);
+        if (!msg) { app->online_loading = false; fetch_ctx_free(ctx); launcher_refresh_online_ui(app); return; }
         soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
                                          app->online_cancellable, on_nekos_response, ctx);
         g_object_unref(msg);
-        g_free(url);
         return;
     }
 
@@ -1259,10 +1274,7 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
 
         for (int i = 0; i < count; i++) {
             char *url = g_strdup_printf("https://api.otakugifs.xyz/gif?reaction=%s", cat);
-            SoupMessage *msg = soup_message_new("GET", url);
-            soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
-                                             app->online_cancellable, on_otaku_response, ctx);
-            g_object_unref(msg);
+            send_msg_if_valid(app, url, app->online_cancellable, on_otaku_response, ctx);
             g_free(url);
         }
         return;
@@ -1285,10 +1297,7 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
 
         for (int i = 0; i < count; i++) {
             char *url = g_strdup_printf("https://kawaii.red/api/gif/%s/token=anonymous", cat);
-            SoupMessage *msg = soup_message_new("GET", url);
-            soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
-                                             app->online_cancellable, on_kawaii_response, ctx);
-            g_object_unref(msg);
+            send_msg_if_valid(app, url, app->online_cancellable, on_kawaii_response, ctx);
             g_free(url);
         }
     }

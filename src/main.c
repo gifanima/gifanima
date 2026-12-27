@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <fontconfig/fontconfig.h>
 
 /* ---- Daemon IPC Client (auto-reconnecting, SIGPIPE-safe) ---- */
 static void init_sock_path(AppState *app) {
@@ -20,6 +21,10 @@ static void init_sock_path(AppState *app) {
 }
 
 static void close_daemon_conn(AppState *app) {
+    if (app->reload_timer_id) {
+        g_source_remove(app->reload_timer_id);
+        app->reload_timer_id = 0;
+    }
     if (app->daemon_watch_id) {
         g_source_remove(app->daemon_watch_id);
         app->daemon_watch_id = 0;
@@ -36,6 +41,7 @@ static void close_daemon_conn(AppState *app) {
 
 static gboolean delayed_reload_cb(gpointer d) {
     AppState *app = d;
+    app->reload_timer_id = 0;
     if (!app->quitting) daemon_ipc_reload_overlays(app);
     return G_SOURCE_REMOVE;
 }
@@ -55,8 +61,8 @@ static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer u
     }
     if (n > 0) {
         buf[n] = '\0';
-        if (strstr(buf, "CHANGED")) {
-            g_timeout_add(360, delayed_reload_cb, app);
+        if (strstr(buf, "CHANGED") && !app->reload_timer_id) {
+            app->reload_timer_id = g_timeout_add(360, delayed_reload_cb, app);
         }
     }
     return G_SOURCE_CONTINUE;
@@ -130,6 +136,38 @@ void daemon_ipc_reload_overlays(AppState *app) {
     launcher_schedule_refresh_active(app);
 }
 
+static void load_bundled_fonts_and_icons(AppState *app) {
+    if (!app || !app->assets_dir) return;
+    /* Register bundled Bricolage Grotesque & Plus Jakarta Sans TTFs */
+    char *fonts_dir = g_build_filename(app->assets_dir, "fonts", NULL);
+    if (g_file_test(fonts_dir, G_FILE_TEST_IS_DIR)) {
+        GDir *dir = g_dir_open(fonts_dir, 0, NULL);
+        if (dir) {
+            const char *fn;
+            while ((fn = g_dir_read_name(dir)) != NULL) {
+                if (g_str_has_suffix(fn, ".ttf") || g_str_has_suffix(fn, ".otf")) {
+                    char *fp = g_build_filename(fonts_dir, fn, NULL);
+                    FcConfigAppFontAddFile(NULL, (const FcChar8 *)fp);
+                    g_free(fp);
+                }
+            }
+            g_dir_close(dir);
+        }
+    }
+    g_free(fonts_dir);
+
+    /* Register bundled custom symbolic SVG icons */
+    GdkDisplay *disp = gdk_display_get_default();
+    if (disp) {
+        char *icons_dir = g_build_filename(app->assets_dir, "icons", NULL);
+        if (g_file_test(icons_dir, G_FILE_TEST_IS_DIR)) {
+            GtkIconTheme *theme = gtk_icon_theme_get_for_display(disp);
+            gtk_icon_theme_add_search_path(theme, icons_dir);
+        }
+        g_free(icons_dir);
+    }
+}
+
 static void load_css(AppState *app) {
     char *css_path = config_find_asset(app, "style.css");
     if (!css_path) return;
@@ -152,6 +190,7 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
 
     if (!app->initialized) {
         app->initialized = true;
+        load_bundled_fonts_and_icons(app);
         config_apply_theme(app);
         load_css(app);
         launcher_build(app);
@@ -161,7 +200,7 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
             g_free(app->replace_target_id);
             app->replace_target_id = g_strdup(g_opt_replace_online);
             launcher_show_page(app, "online");
-            launcher_toast(app, "Escolha um GIF/APNG online para substituir");
+            launcher_toast(app, tr_lang(app->settings.lang, STR_TOAST_CHOOSE_ONLINE));
         } else if (g_opt_replace_local && g_opt_replace_local[0]) {
             OverlayItem *t = overlay_find_by_id(app, g_opt_replace_local);
             launcher_open_file_chooser(app, t);

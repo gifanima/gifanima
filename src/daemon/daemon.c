@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "stream_anim.h"
 #include "tray_sdbus.h"
+#include "../i18n.h"
 #include "xdg-shell-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
@@ -44,6 +45,7 @@ static uint64_t now_ms(void) {
 static char *xstrdup(const char *s) { return s ? strdup(s) : NULL; }
 
 static double clamp_d(double v, double lo, double hi) {
+    if (!isfinite(v)) return lo <= 1.0 && 1.0 <= hi ? 1.0 : lo;
     return v < lo ? lo : (v > hi ? hi : v);
 }
 static int clamp_i(int v, int lo, int hi) {
@@ -116,6 +118,7 @@ typedef struct {
     double default_opacity;
     double default_speed;
     int theme;
+    AppLang lang;
 } Settings;
 
 typedef struct _Daemon Daemon;
@@ -247,6 +250,7 @@ struct _Daemon {
     bool drag_pending_commit;
     Overlay *drag_item;
     int drag_grab_off_x, drag_grab_off_y;
+    int drag_orig_x, drag_orig_y;
     double drag_anchor_sx, drag_anchor_sy;
 
     /* Popup menu */
@@ -269,6 +273,7 @@ struct _Daemon {
 /* ---- Forward declarations ---- */
 static void menu_close(Daemon *d);
 static void menu_open(Daemon *d, Overlay *ov, int px, int py);
+static void build_menu_layout(PopupMenu *m);
 static void menu_render(Daemon *d);
 static void overlay_destroy_wl(Overlay *ov);
 static void overlay_create_wl(Overlay *ov);
@@ -326,6 +331,21 @@ static void mkdir_p(const char *path) {
     mkdir(tmp, 0755);
 }
 
+static void copy_file_if_changed(const char *src, const char *dst) {
+    struct stat ss, sd;
+    if (stat(src, &ss) != 0) return;
+    if (stat(dst, &sd) == 0 && ss.st_size == sd.st_size) return;
+    FILE *sf = fopen(src, "rb");
+    FILE *df = fopen(dst, "wb");
+    if (sf && df) {
+        char cpbuf[4096];
+        size_t rn;
+        while ((rn = fread(cpbuf, 1, sizeof(cpbuf), sf)) > 0) fwrite(cpbuf, 1, rn, df);
+    }
+    if (sf) fclose(sf);
+    if (df) fclose(df);
+}
+
 static void init_paths(Daemon *d) {
     const char *home = getenv("HOME");
     if (!home) home = "/tmp";
@@ -378,17 +398,7 @@ static void init_paths(Daemon *d) {
     mkdir_p(tray_dir);
     char tray_dst[640];
     snprintf(tray_dst, sizeof(tray_dst), "%s/gifanima.png", tray_dir);
-    if (access(d->icon_path, R_OK) == 0) {
-        FILE *sf = fopen(d->icon_path, "rb");
-        FILE *df = fopen(tray_dst, "wb");
-        if (sf && df) {
-            char cpbuf[4096];
-            size_t rn;
-            while ((rn = fread(cpbuf, 1, sizeof(cpbuf), sf)) > 0) fwrite(cpbuf, 1, rn, df);
-        }
-        if (sf) fclose(sf);
-        if (df) fclose(df);
-    }
+    copy_file_if_changed(d->icon_path, tray_dst);
 
     /* Install hicolor icons + io.github.gifanima.desktop so Wayland docks always show the app icon */
     const char *data_base = (xd && xd[0]) ? xd : NULL;
@@ -406,17 +416,8 @@ static void init_paths(Daemon *d) {
         mkdir_p(dst_dir);
         snprintf(dst1, sizeof(dst1), "%s/gifanima.png", dst_dir);
         snprintf(dst2, sizeof(dst2), "%s/io.github.gifanima.png", dst_dir);
-        const char *dsts[] = { dst1, dst2 };
-        for (size_t di = 0; di < 2; di++) {
-            FILE *sf = fopen(src_ic, "rb");
-            FILE *df = fopen(dsts[di], "wb");
-            if (sf && df) {
-                char cpbuf[4096]; size_t rn;
-                while ((rn = fread(cpbuf, 1, sizeof(cpbuf), sf)) > 0) fwrite(cpbuf, 1, rn, df);
-            }
-            if (sf) fclose(sf);
-            if (df) fclose(df);
-        }
+        copy_file_if_changed(src_ic, dst1);
+        copy_file_if_changed(src_ic, dst2);
     }
     char apps_dir[640], desk_path[700];
     snprintf(apps_dir, sizeof(apps_dir), "%s/applications", data_base);
@@ -523,6 +524,7 @@ static void settings_defaults(Settings *s) {
     s->default_opacity = 1.0;
     s->default_speed = 1.0;
     s->theme = 0;
+    s->lang = LANG_PT_BR;
 }
 
 static Overlay *overlay_find(Daemon *d, const char *id) {
@@ -648,6 +650,10 @@ static void load_config(Daemon *d) {
         d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
         d->settings.default_speed   = clamp_d(json_read_num(so, "default_speed", 1.0), 0.25, 3.0);
         d->settings.theme           = clamp_i((int)json_read_num(so, "theme", 0), 0, 2);
+        char lbuf[32] = {0};
+        if (json_read_str(so, "lang", lbuf, sizeof(lbuf))) {
+            d->settings.lang = i18n_lang_from_code(lbuf);
+        }
     }
 
     if (d->settings.restore_session) {
@@ -657,7 +663,20 @@ static void load_config(Daemon *d) {
             while (p) {
                 const char *ob = strchr(p, '{');
                 if (!ob) break;
-                const char *cb = strchr(ob, '}');
+                /* Quote-aware matching brace scan so names with '}' don't truncate JSON */
+                int depth = 0; bool in_s = false, esc = false;
+                const char *cb = NULL;
+                for (const char *q = ob; *q; q++) {
+                    if (in_s) {
+                        if (esc) esc = false;
+                        else if (*q == '\\') esc = true;
+                        else if (*q == '"') in_s = false;
+                        continue;
+                    }
+                    if (*q == '"') in_s = true;
+                    else if (*q == '{') depth++;
+                    else if (*q == '}') { if (--depth == 0) { cb = q; break; } }
+                }
                 if (!cb) break;
                 size_t ol = (size_t)(cb - ob + 1);
                 char *item_json = malloc(ol + 1);
@@ -711,6 +730,7 @@ static void reload_settings_only(Daemon *d) {
     if (so) {
         bool old_tray = d->settings.tray_enabled;
         bool old_top = d->settings.always_on_top;
+        AppLang old_lang = d->settings.lang;
         d->settings.tray_enabled    = json_read_bool(so, "tray_enabled", true);
         d->settings.start_minimized = json_read_bool(so, "start_minimized", false);
         d->settings.always_on_top   = json_read_bool(so, "always_on_top", true);
@@ -721,9 +741,17 @@ static void reload_settings_only(Daemon *d) {
         d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
         d->settings.default_speed   = clamp_d(json_read_num(so, "default_speed", 1.0), 0.25, 3.0);
         d->settings.theme           = clamp_i((int)json_read_num(so, "theme", 0), 0, 2);
+        char lbuf[32] = {0};
+        if (json_read_str(so, "lang", lbuf, sizeof(lbuf))) {
+            d->settings.lang = i18n_lang_from_code(lbuf);
+        }
 
         if (old_tray != d->settings.tray_enabled) {
             sd_tray_set_enabled(d->tray, d->settings.tray_enabled);
+        }
+        if (old_lang != d->settings.lang) {
+            sd_tray_refresh(d->tray);
+            if (d->menu.open) { build_menu_layout(&d->menu); menu_render(d); }
         }
         if (old_top != d->settings.always_on_top) {
             overlay_repair_all(d, true);
@@ -748,7 +776,8 @@ static void save_config(Daemon *d) {
         "    \"default_scale\" : %.3f,\n"
         "    \"default_opacity\" : %.3f,\n"
         "    \"default_speed\" : %.3f,\n"
-        "    \"theme\" : %d\n"
+        "    \"theme\" : %d,\n"
+        "    \"lang\" : \"%s\"\n"
         "  },\n"
         "  \"overlays\" : [",
         d->settings.tray_enabled ? "true" : "false",
@@ -760,7 +789,8 @@ static void save_config(Daemon *d) {
         d->settings.default_scale,
         d->settings.default_opacity,
         d->settings.default_speed,
-        d->settings.theme);
+        d->settings.theme,
+        g_lang_codes[d->settings.lang]);
 
     for (int i = 0; i < d->overlay_count; i++) {
         Overlay *ov = d->overlays[i];
@@ -1018,6 +1048,7 @@ static void add_hit(PopupMenu *m, MenuAct act, int x, int y, int w, int h,
 
 static void build_menu_layout(PopupMenu *m) {
     Overlay *ov = m->owner;
+    AppLang lang = ov->d->settings.lang;
     m->hit_count = 0;
     const int pad = 12;
     const int cw = MENU_W - pad * 2; /* 220 */
@@ -1035,27 +1066,27 @@ static void build_menu_layout(PopupMenu *m) {
     int tx = pad;
     if (anim) {
         add_hit(m, MACT_PAUSE, tx, y, tw, th, 0,
-                ov->paused ? "Tocar" : "Pausar", false, ov->paused);
+                tr_lang(lang, ov->paused ? STR_CTX_PLAY : STR_CTX_PAUSE), false, ov->paused);
         tx += tw + gap;
     }
     add_hit(m, MACT_LOCK, tx, y, tw, th, 0,
-            ov->locked ? "Travado" : "Travar", false, ov->locked);
+            tr_lang(lang, ov->locked ? STR_CTX_LOCKED : STR_CTX_LOCK), false, ov->locked);
     tx += tw + gap;
     add_hit(m, MACT_ONTOP, tx, y, tw, th, 0,
-            ov->d->settings.always_on_top ? "Topo" : "Fundo", false, ov->d->settings.always_on_top);
+            tr_lang(lang, ov->d->settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM), false, ov->d->settings.always_on_top);
     tx += tw + gap;
     add_hit(m, MACT_FLIP, tx, y, tw, th, 0,
-            "Espelhar", false, ov->flip_x);
+            tr_lang(lang, STR_CTX_FLIP), false, ov->flip_x);
     y += th + 15; /* dock + gap + sep + gap */
 
     /* Size slider */
     y += 14;
-    add_hit(m, MACT_SCALE_SLIDER, pad, y, cw, 18, 0, "Tamanho", false, false);
+    add_hit(m, MACT_SCALE_SLIDER, pad, y, cw, 18, 0, tr_lang(lang, STR_CTX_SIZE), false, false);
     y += 22;
 
     /* Opacity slider */
     y += 14;
-    add_hit(m, MACT_OPACITY_SLIDER, pad, y, cw, 18, 0, "Opacidade", false, false);
+    add_hit(m, MACT_OPACITY_SLIDER, pad, y, cw, 18, 0, tr_lang(lang, STR_CTX_OPACITY), false, false);
     y += 22;
 
     /* Segmented speed selector */
@@ -1076,16 +1107,16 @@ static void build_menu_layout(PopupMenu *m) {
     y += 8; /* sep */
 
     /* Minimal action rows */
-    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 27, 0, "Centralizar", false, false);
+    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_CENTER), false, false);
     y += 28;
-    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 27, 0, "Substituir local", false, false);
+    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_REP_LOCAL), false, false);
     y += 28;
-    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 27, 0, "Substituir online", false, false);
+    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_REP_ONLINE), false, false);
     y += 28;
-    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 27, 0, "Abrir launcher", false, false);
+    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_OPEN_LAUNCHER), false, false);
     y += 36; /* row + sep */
 
-    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 28, 0, "Remover da tela", true, false);
+    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_REMOVE), true, false);
     y += 34;
 
     m->width = MENU_W;
@@ -1315,9 +1346,9 @@ static void menu_render(Daemon *d) {
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
-    PangoFontDescription *fd = pango_font_description_from_string("Inter, Sans 9.5");
-    PangoFontDescription *fd_sm = pango_font_description_from_string("Inter, Sans 8");
-    PangoFontDescription *fd_xs = pango_font_description_from_string("Inter, Sans 7");
+    PangoFontDescription *fd = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 9.5");
+    PangoFontDescription *fd_sm = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 8");
+    PangoFontDescription *fd_xs = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 7");
 
     /* Header: status dot + title */
     double dot_cy = 22.0;
@@ -1385,7 +1416,7 @@ static void menu_render(Daemon *d) {
 
         if (ht->act == MACT_SCALE_SLIDER) {
             cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-            draw_text_w(cr, fd_sm, "Tamanho", 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SIZE), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->scale * 100.0));
             cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
@@ -1397,7 +1428,7 @@ static void menu_render(Daemon *d) {
 
         if (ht->act == MACT_OPACITY_SLIDER) {
             cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-            draw_text_w(cr, fd_sm, "Opacidade", 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_OPACITY), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->opacity * 100.0));
             cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
@@ -1411,7 +1442,7 @@ static void menu_render(Daemon *d) {
             if (!speed_bg_drawn) {
                 speed_bg_drawn = true;
                 cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-                draw_text_w(cr, fd_sm, "Velocidade", 13, ht->y - 17.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+                draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SPEED), 13, ht->y - 17.5, 110, PANGO_WEIGHT_MEDIUM, 0);
                 rounded_rect(cr, 12.5, ht->y - 2.5, (m->width - 24) - 1.0, 25.0, 8.0);
                 cairo_set_source_rgba(cr, 1, 1, 1, 0.035);
                 cairo_fill_preserve(cr);
@@ -1748,10 +1779,12 @@ static void on_ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time, wl_
         } else {
             int dx = (int)lround(mx - d->drag_anchor_sx);
             int dy = (int)lround(my - d->drag_anchor_sy);
-            if (dx != 0 || dy != 0) {
-                Overlay *ov = d->drag_item;
-                ov->x = clamp_i(ov->x + dx, -ov->surf_w + 24, d->screen_w - 24);
-                ov->y = clamp_i(ov->y + dy, -ov->surf_h + 24, d->screen_h - 24);
+            Overlay *ov = d->drag_item;
+            int nx = clamp_i(d->drag_orig_x + dx, -ov->surf_w + 24, d->screen_w - 24);
+            int ny = clamp_i(d->drag_orig_y + dy, -ov->surf_h + 24, d->screen_h - 24);
+            if (nx != ov->x || ny != ov->y) {
+                ov->x = nx;
+                ov->y = ny;
                 zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
                 wl_surface_commit(ov->surface);
             }
@@ -1792,6 +1825,8 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
         d->drag_pending_commit = false;
         d->drag_anchor_sx = d->ptr_sx;
         d->drag_anchor_sy = d->ptr_sy;
+        d->drag_orig_x = d->drag_item->x;
+        d->drag_orig_y = d->drag_item->y;
         int cx = 0, cy = 0;
         if (hypr_get_cursor(&cx, &cy)) {
             d->drag_use_hypr = true;
@@ -2111,6 +2146,7 @@ static void tray_quit_cb(void *c)  { ((Daemon *)c)->running = false; }
 static bool tray_get_paused(void *c) { return ((Daemon *)c)->all_paused; }
 static bool tray_get_hidden(void *c) { return ((Daemon *)c)->all_hidden; }
 static int  tray_get_count(void *c)  { return ((Daemon *)c)->overlay_count; }
+static int  tray_get_lang(void *c)   { return (int)((Daemon *)c)->settings.lang; }
 
 static volatile sig_atomic_t g_stop_sig = 0;
 static void on_sig(int sig) { (void)sig; g_stop_sig = 1; }
@@ -2206,7 +2242,8 @@ int main(int argc, char **argv) {
         .on_quit = tray_quit_cb,
         .get_all_paused = tray_get_paused,
         .get_all_hidden = tray_get_hidden,
-        .get_overlay_count = tray_get_count
+        .get_overlay_count = tray_get_count,
+        .get_lang = tray_get_lang
     };
     d.tray = sd_tray_new(d.icon_path, d.assets_dir, &tcbs, &d);
     sd_tray_set_enabled(d.tray, d.settings.tray_enabled);

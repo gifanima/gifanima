@@ -1,4 +1,5 @@
 #include "tray_sdbus.h"
+#include "../i18n.h"
 #include <systemd/sd-bus.h>
 #include <png.h>
 #include <stdio.h>
@@ -139,8 +140,9 @@ static int sni_get_tooltip(sd_bus *bus, const char *path, const char *iface, con
     (void)bus; (void)path; (void)iface; (void)prop; (void)err;
     SdTray *t = ud;
     int count = t->cbs.get_overlay_count ? t->cbs.get_overlay_count(t->ctx) : 0;
-    char desc[64];
-    snprintf(desc, sizeof(desc), "%d GIF(s) na tela", count);
+    AppLang lang = (AppLang)(t->cbs.get_lang ? t->cbs.get_lang(t->ctx) : LANG_PT_BR);
+    char desc[96];
+    snprintf(desc, sizeof(desc), tr_lang(lang, STR_TRAY_TIP_FMT), count);
     int r = sd_bus_message_open_container(reply, 'r', "sa(iiay)ss");
     if (r < 0) return r;
     r = sd_bus_message_append(reply, "s", "gifanima");
@@ -240,6 +242,7 @@ static int menu_get_layout(sd_bus_message *m, void *ud, sd_bus_error *err) {
     if (r < 0) return r;
     bool paused = t->cbs.get_all_paused ? t->cbs.get_all_paused(t->ctx) : false;
     bool hidden = t->cbs.get_all_hidden ? t->cbs.get_all_hidden(t->ctx) : false;
+    AppLang lang = (AppLang)(t->cbs.get_lang ? t->cbs.get_lang(t->ctx) : LANG_PT_BR);
 
     r = sd_bus_message_append(reply, "u", t->menu_rev);
     r = sd_bus_message_open_container(reply, 'r', "ia{sv}av");
@@ -248,17 +251,17 @@ static int menu_get_layout(sd_bus_message *m, void *ud, sd_bus_error *err) {
     r = sd_bus_message_append(reply, "{sv}", "children-display", "s", "submenu");
     r = sd_bus_message_close_container(reply);
     r = sd_bus_message_open_container(reply, 'a', "v");
-    r = append_menu_item(reply, M_OPEN, "Abrir gifanima", "applications-graphics-symbolic", false);
+    r = append_menu_item(reply, M_OPEN, tr_lang(lang, STR_TRAY_OPEN), "applications-graphics-symbolic", false);
     r = append_menu_item(reply, M_SEP1, "", NULL, true);
     r = append_menu_item(reply, M_PAUSE_ALL,
-                         paused ? "Retomar todos os GIFs" : "Pausar todos os GIFs",
+                         tr_lang(lang, paused ? STR_TRAY_RESUME_ALL : STR_TRAY_PAUSE_ALL),
                          paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic", false);
     r = append_menu_item(reply, M_HIDE_ALL,
-                         hidden ? "Mostrar todos os GIFs" : "Ocultar todos os GIFs",
+                         tr_lang(lang, hidden ? STR_TRAY_SHOW_ALL : STR_TRAY_HIDE_ALL),
                          hidden ? "view-reveal-symbolic" : "view-conceal-symbolic", false);
-    r = append_menu_item(reply, M_CENTER_ALL, "Centralizar todos", "view-restore-symbolic", false);
+    r = append_menu_item(reply, M_CENTER_ALL, tr_lang(lang, STR_TRAY_CENTER_ALL), "view-restore-symbolic", false);
     r = append_menu_item(reply, M_SEP2, "", NULL, true);
-    r = append_menu_item(reply, M_QUIT, "Sair", "application-exit-symbolic", false);
+    r = append_menu_item(reply, M_QUIT, tr_lang(lang, STR_TRAY_QUIT), "application-exit-symbolic", false);
     r = sd_bus_message_close_container(reply);
     r = sd_bus_message_close_container(reply);
     if (r < 0) { sd_bus_message_unref(reply); return r; }

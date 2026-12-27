@@ -3,8 +3,13 @@
 #include <string.h>
 #include <malloc.h>
 
+static inline const char *T(AppState *app, StrId id) {
+    return tr_lang(app ? app->settings.lang : LANG_PT_BR, id);
+}
+
 /* ---- Preview lifetime helpers ---- */
 static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
+    bool had_items = (previews && previews->len > 0);
     if (previews) {
         for (guint i = 0; i < previews->len; i++) {
             anim_preview_destroy(g_ptr_array_index(previews, i));
@@ -17,12 +22,12 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
             gtk_flow_box_remove(GTK_FLOW_BOX(flow), child);
         }
     }
-    malloc_trim(0);
+    if (had_items) malloc_trim(0);
 }
 
-/* ---- Dynamic Blurred Pink Ambient Orb Background (cached 96x60 gaussian buffer) ---- */
-#define ORB_W 96
-#define ORB_H 60
+/* ---- Dynamic Blurred Pink Ambient Orb Background (cached 64x40 gaussian buffer) ---- */
+#define ORB_W 64
+#define ORB_H 40
 static guint g_orb_timer_id = 0;
 static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
@@ -182,15 +187,27 @@ static GtkWidget *make_badge(const char *text, const char *extra_css) {
 }
 
 /* ---- Add / Replace Helpers ---- */
+static void sanitize_ipc_field(char *s) {
+    if (!s) return;
+    for (char *p = s; *p; p++) {
+        if (*p == '|' || *p == '\n' || *p == '\r') *p = ' ';
+    }
+}
+
 static void add_file_to_screen(AppState *app, const char *path, const char *name, const char *source, bool pixel_art) {
     if (!anim_is_supported_path(path)) {
-        launcher_toast(app, "Formato inválido: selecione apenas GIF ou APNG animado");
+        launcher_toast(app, T(app, STR_TOAST_INVALID_FMT));
         return;
     }
     if (!anim_file_is_animated_fast(path)) {
-        launcher_toast(app, "Apenas GIFs/APNGs animados são aceitos (imagem estática ignorada)");
+        launcher_toast(app, T(app, STR_TOAST_STATIC_IGNORED));
         return;
     }
+
+    char *sname = g_strdup(name ? name : "");
+    char *ssrc = g_strdup(source ? source : "local");
+    sanitize_ipc_field(sname);
+    sanitize_ipc_field(ssrc);
 
     if (app->replace_target_id) {
         char *tid = g_strdup(app->replace_target_id);
@@ -201,12 +218,14 @@ static void add_file_to_screen(AppState *app, const char *path, const char *name
         const char *use_path = lib_path ? lib_path : path;
         if (err) g_error_free(err);
         char *cmd = g_strdup_printf("REPLACE %s|%s|%s|%s|%d",
-            tid, use_path, name ? name : "", source ? source : "local", pixel_art ? 1 : 0);
+            tid, use_path, sname, ssrc, pixel_art ? 1 : 0);
         daemon_ipc_send(app, cmd);
         g_free(cmd);
         g_free(lib_path);
         g_free(tid);
-        launcher_toast(app, "GIF substituído na tela");
+        g_free(sname);
+        g_free(ssrc);
+        launcher_toast(app, T(app, STR_TOAST_REPLACED));
         app->library_loaded = false;
         return;
     }
@@ -219,16 +238,18 @@ static void add_file_to_screen(AppState *app, const char *path, const char *name
     }
 
     char *cmd = g_strdup_printf("ADD %s|%s|%s|%d",
-        use_path, name ? name : "", source ? source : "local", pixel_art ? 1 : 0);
+        use_path, sname, ssrc, pixel_art ? 1 : 0);
     bool sent = daemon_ipc_send(app, cmd);
     g_free(cmd);
     g_free(lib_path);
+    g_free(sname);
+    g_free(ssrc);
     if (!sent) {
-        launcher_toast(app, "Daemon gifanima não está conectado");
+        launcher_toast(app, T(app, STR_TOAST_DAEMON_DISC));
         return;
     }
     app->library_loaded = false;
-    launcher_toast(app, "GIF adicionado à tela");
+    launcher_toast(app, T(app, STR_TOAST_ADDED));
 }
 
 static void on_file_dialog_done(GObject *src, GAsyncResult *res, gpointer user_data) {
@@ -255,10 +276,10 @@ void launcher_open_file_chooser(AppState *app, OverlayItem *replace_target) {
     app->replace_target_id = replace_target ? g_strdup(replace_target->id) : NULL;
 
     GtkFileDialog *dlg = gtk_file_dialog_new();
-    gtk_file_dialog_set_title(dlg, replace_target ? "Substituir por GIF ou APNG animado" : "Selecionar GIF ou APNG animado");
+    gtk_file_dialog_set_title(dlg, T(app, replace_target ? STR_DLG_REPLACE_TITLE : STR_DLG_OPEN_TITLE));
 
     GtkFileFilter *filter = gtk_file_filter_new();
-    gtk_file_filter_set_name(filter, "GIF e APNG animados (*.gif, *.apng, *.png)");
+    gtk_file_filter_set_name(filter, T(app, STR_DLG_FILTER));
     gtk_file_filter_add_pattern(filter, "*.gif");
     gtk_file_filter_add_pattern(filter, "*.GIF");
     gtk_file_filter_add_pattern(filter, "*.png");
@@ -284,7 +305,7 @@ void launcher_start_replace_online(AppState *app, OverlayItem *replace_target) {
     app->replace_target_id = replace_target ? g_strdup(replace_target->id) : NULL;
     launcher_show(app);
     launcher_show_page(app, "online");
-    launcher_toast(app, "Escolha um GIF online para substituir");
+    launcher_toast(app, T(app, STR_TOAST_CHOOSE_ONLINE));
 }
 
 /* ---- Coalesced idle refresh helpers (prevents destroying widgets mid-signal) ---- */
@@ -360,10 +381,24 @@ static void on_card_scale_slider(GtkRange *range, gpointer d) {
         gtk_label_set_text(GTK_LABEL(lbl), txt);
         g_free(txt);
     }
+    static gint64 last_us = 0;
+    gint64 now = g_get_monotonic_time();
     it->scale = val;
-    char *cmd = g_strdup_printf("SCALE %s %.3f", it->id, val);
-    daemon_ipc_send(c->app, cmd);
-    g_free(cmd);
+    if (now - last_us >= 30000) {
+        last_us = now;
+        char *cmd = g_strdup_printf("SCALE %s %.3f", it->id, val);
+        daemon_ipc_send(c->app, cmd);
+        g_free(cmd);
+    }
+}
+
+static void on_open_github_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    AppState *app = (AppState *)d;
+    GtkUriLauncher *ul = gtk_uri_launcher_new(APP_GITHUB_URL);
+    GtkWindow *parent = (app && app->launcher_window) ? GTK_WINDOW(app->launcher_window) : NULL;
+    gtk_uri_launcher_launch(ul, parent, NULL, NULL, NULL);
+    g_object_unref(ul);
 }
 
 void launcher_refresh_active(AppState *app) {
@@ -377,10 +412,15 @@ void launcher_refresh_active(AppState *app) {
         g_free(txt);
     }
     if (app->active_status_pill) {
-        char *st = g_strdup_printf("%u ativo%s%s%s", n, n == 1 ? "" : "s",
-            app->all_paused ? " • pausados" : "",
-            app->all_hidden ? " • ocultos" : "");
+        const char *suf = (app->settings.lang == LANG_PT_BR || app->settings.lang == LANG_ES ||
+                           app->settings.lang == LANG_FR || app->settings.lang == LANG_IT)
+                          ? (n == 1 ? "" : "s") : "";
+        char *base = g_strdup_printf(T(app, STR_ACTIVE_COUNT_FMT), n, suf);
+        char *st = g_strdup_printf("%s%s%s", base,
+            app->all_paused ? T(app, STR_ACTIVE_PAUSED_TAG) : "",
+            app->all_hidden ? T(app, STR_ACTIVE_HIDDEN_TAG) : "");
         gtk_label_set_text(GTK_LABEL(app->active_status_pill), st);
+        g_free(base);
         g_free(st);
     }
 
@@ -426,9 +466,9 @@ void launcher_refresh_active(AppState *app) {
         gtk_box_append(GTK_BOX(brow), pct_badge);
         g_free(dim);
         gtk_box_append(GTK_BOX(brow), make_badge(it->anim && it->anim->is_png ? "PNG" : "GIF", "gifanima-badge-muted"));
-        if (it->paused || app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge("PAUSADO", "gifanima-badge-warn"));
-        if (it->locked) gtk_box_append(GTK_BOX(brow), make_badge("TRAVADO", "gifanima-badge-warn"));
-        if (!it->visible || app->all_hidden) gtk_box_append(GTK_BOX(brow), make_badge("OCULTO", "gifanima-badge-muted"));
+        if (it->paused || app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_PAUSED), "gifanima-badge-warn"));
+        if (it->locked) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_LOCKED), "gifanima-badge-warn"));
+        if (!it->visible || app->all_hidden) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_HIDDEN), "gifanima-badge-muted"));
         gtk_box_append(GTK_BOX(meta), brow);
         gtk_box_append(GTK_BOX(card), meta);
 
@@ -442,7 +482,7 @@ void launcher_refresh_active(AppState *app) {
         gtk_scale_set_draw_value(GTK_SCALE(slider), FALSE);
         gtk_range_set_value(GTK_RANGE(slider), CLAMP(it->scale, 0.15, 3.50));
         gtk_widget_set_hexpand(slider, TRUE);
-        gtk_widget_set_tooltip_text(slider, "Arraste para diminuir ou aumentar o tamanho");
+        gtk_widget_set_tooltip_text(slider, T(app, STR_TT_SLIDER));
         g_object_set_data(G_OBJECT(slider), "pct-lbl", pct_badge);
         g_signal_connect_data(slider, "value-changed", G_CALLBACK(on_card_scale_slider), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(sz_row), slider);
@@ -454,38 +494,38 @@ void launcher_refresh_active(AppState *app) {
 
         GtkWidget *bp = gtk_button_new_from_icon_name(it->paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic");
         gtk_widget_add_css_class(bp, "flat");
-        gtk_widget_set_tooltip_text(bp, it->paused ? "Retomar" : "Pausar");
+        gtk_widget_set_tooltip_text(bp, T(app, it->paused ? STR_TT_RESUME : STR_TT_PAUSE));
         g_signal_connect_data(bp, "clicked", G_CALLBACK(on_card_pause), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bp);
 
         GtkWidget *bl = gtk_button_new_from_icon_name(it->locked ? "changes-prevent-symbolic" : "changes-allow-symbolic");
         gtk_widget_add_css_class(bl, "flat");
-        gtk_widget_set_tooltip_text(bl, it->locked ? "Destravar posição" : "Travar posição");
+        gtk_widget_set_tooltip_text(bl, T(app, it->locked ? STR_TT_UNLOCK : STR_TT_LOCK));
         g_signal_connect_data(bl, "clicked", G_CALLBACK(on_card_lock), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bl);
 
         GtkWidget *brep = gtk_button_new_from_icon_name("document-open-symbolic");
         gtk_widget_add_css_class(brep, "flat");
-        gtk_widget_set_tooltip_text(brep, "Substituir arquivo");
+        gtk_widget_set_tooltip_text(brep, T(app, STR_TT_REPLACE));
         g_signal_connect_data(brep, "clicked", G_CALLBACK(on_card_replace), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), brep);
 
         GtkWidget *bvis = gtk_button_new_from_icon_name(it->visible ? "view-reveal-symbolic" : "view-conceal-symbolic");
         gtk_widget_add_css_class(bvis, "flat");
-        gtk_widget_set_tooltip_text(bvis, it->visible ? "Ocultar" : "Mostrar");
+        gtk_widget_set_tooltip_text(bvis, T(app, it->visible ? STR_TT_HIDE : STR_TT_SHOW));
         g_signal_connect_data(bvis, "clicked", G_CALLBACK(on_card_vis), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bvis);
 
         GtkWidget *bcen = gtk_button_new_from_icon_name("view-restore-symbolic");
         gtk_widget_add_css_class(bcen, "flat");
-        gtk_widget_set_tooltip_text(bcen, "Centralizar");
+        gtk_widget_set_tooltip_text(bcen, T(app, STR_TT_CENTER));
         g_signal_connect_data(bcen, "clicked", G_CALLBACK(on_card_center), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bcen);
 
         GtkWidget *brm = gtk_button_new_from_icon_name("user-trash-symbolic");
         gtk_widget_add_css_class(brm, "flat");
         gtk_widget_add_css_class(brm, "error");
-        gtk_widget_set_tooltip_text(brm, "Remover da tela");
+        gtk_widget_set_tooltip_text(brm, T(app, STR_TT_REMOVE));
         g_signal_connect_data(brm, "clicked", G_CALLBACK(on_card_remove), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), brm);
 
@@ -512,8 +552,11 @@ static void on_lib_delete(GtkButton *b, gpointer d) {
     (void)b;
     LibCardCtx *ctx = d;
     if (!ctx || !ctx->app || ctx->app->quitting) return;
-    remove(ctx->path);
-    launcher_toast(ctx->app, "Removido da biblioteca local");
+    if (remove(ctx->path) == 0) {
+        launcher_toast(ctx->app, T(ctx->app, STR_TOAST_REMOVED_LIB));
+    } else {
+        launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DEL_FAIL));
+    }
     launcher_schedule_refresh_library(ctx->app);
 }
 
@@ -636,7 +679,7 @@ void launcher_refresh_library(AppState *app) {
 
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         LibCardCtx *c1 = g_new0(LibCardCtx, 1); c1->app = app; c1->path = g_strdup(path);
-        GtkWidget *add_btn = gtk_button_new_with_label("Adicionar à Tela");
+        GtkWidget *add_btn = gtk_button_new_with_label(T(app, STR_LIB_ADD_SCREEN));
         gtk_widget_add_css_class(add_btn, "suggested-action");
         gtk_widget_set_hexpand(add_btn, TRUE);
         g_signal_connect_data(add_btn, "clicked", G_CALLBACK(on_lib_add_screen), c1, lib_ctx_free, 0);
@@ -645,7 +688,7 @@ void launcher_refresh_library(AppState *app) {
         LibCardCtx *c2 = g_new0(LibCardCtx, 1); c2->app = app; c2->path = g_strdup(path);
         GtkWidget *del_btn = gtk_button_new_from_icon_name("user-trash-symbolic");
         gtk_widget_add_css_class(del_btn, "flat");
-        gtk_widget_set_tooltip_text(del_btn, "Excluir da biblioteca");
+        gtk_widget_set_tooltip_text(del_btn, T(app, STR_LIB_DEL_TT));
         g_signal_connect_data(del_btn, "clicked", G_CALLBACK(on_lib_delete), c2, lib_ctx_free, 0);
         gtk_box_append(GTK_BOX(actions), del_btn);
 
@@ -732,14 +775,14 @@ static void on_online_dl_save_cb(AppState *app, const OnlineItemMeta *meta, cons
         return;
     }
     launcher_schedule_refresh_library(app);
-    launcher_toast(app, "Salvo na Biblioteca Local");
+    launcher_toast(app, T(app, STR_TOAST_SAVED_LIB));
 }
 
 static void on_online_add_clicked(GtkButton *b, gpointer d) {
     (void)b;
     OnlCardCtx *ctx = d;
     if (!ctx || !ctx->app || ctx->app->quitting) return;
-    launcher_toast(ctx->app, "Baixando...");
+    launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DOWNLOADING));
     online_download_by_uid(ctx->app, ctx->uid, ctx->meta, ctx->url, true, on_online_dl_add_cb, NULL);
 }
 
@@ -894,13 +937,12 @@ void launcher_refresh_online_ui(AppState *app) {
     if (app->online_loading) {
         gtk_widget_set_visible(app->online_status_box, TRUE);
         gtk_spinner_start(GTK_SPINNER(app->online_spinner));
-        gtk_label_set_text(GTK_LABEL(app->online_status_label), "Buscando GIFs e PNGs online...");
+        gtk_label_set_text(GTK_LABEL(app->online_status_label), T(app, STR_ONL_LOADING));
     } else {
         gtk_spinner_stop(GTK_SPINNER(app->online_spinner));
         gtk_widget_set_visible(app->online_status_box, app->online_items->len == 0);
         if (app->online_items->len == 0) {
-            gtk_label_set_text(GTK_LABEL(app->online_status_label),
-                "Nenhum item encontrado nesta categoria. Tente outra tag ou clique em Atualizar.");
+            gtk_label_set_text(GTK_LABEL(app->online_status_label), T(app, STR_ONL_EMPTY));
         }
     }
 
@@ -961,7 +1003,7 @@ void launcher_refresh_online_ui(AppState *app) {
         gtk_box_append(GTK_BOX(card), brow);
 
         GtkWidget *actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        GtkWidget *add_btn = gtk_button_new_with_label(app->replace_target_id ? "Substituir" : "Adicionar");
+        GtkWidget *add_btn = gtk_button_new_with_label(T(app, app->replace_target_id ? STR_ONL_REPLACE : STR_ONL_ADD));
         gtk_widget_add_css_class(add_btn, "suggested-action");
         gtk_widget_set_hexpand(add_btn, TRUE);
         g_signal_connect_data(add_btn, "clicked", G_CALLBACK(on_online_add_clicked), onl_ctx_new(app, it), onl_ctx_free, 0);
@@ -969,7 +1011,7 @@ void launcher_refresh_online_ui(AppState *app) {
 
         GtkWidget *sv_btn = gtk_button_new_from_icon_name("document-save-symbolic");
         gtk_widget_add_css_class(sv_btn, "flat");
-        gtk_widget_set_tooltip_text(sv_btn, "Salvar na Biblioteca");
+        gtk_widget_set_tooltip_text(sv_btn, T(app, STR_ONL_SAVE));
         g_signal_connect_data(sv_btn, "clicked", G_CALLBACK(on_online_save_clicked), onl_ctx_new(app, it), onl_ctx_free, 0);
         gtk_box_append(GTK_BOX(actions), sv_btn);
 
@@ -1038,61 +1080,88 @@ static void notify_daemon_settings(AppState *app) {
 static void on_sw_tray(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p;
     AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.tray_enabled = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
-    launcher_toast(app, app->settings.tray_enabled
-        ? "Bandeja do sistema ativada"
-        : "Bandeja desativada (fechar o launcher encerrará o app)");
+    launcher_toast(app, T(app, app->settings.tray_enabled ? STR_TOAST_TRAY_ON : STR_TOAST_TRAY_OFF));
 }
 static void on_sw_min(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.start_minimized = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_ontop(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.always_on_top = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_locknew(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.lock_new_gifs = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_restore(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.restore_session = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_scroll(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.scroll_resize = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_autostart(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.autostart = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     config_apply_autostart(app);
     notify_daemon_settings(app);
 }
 static void on_theme_changed(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.theme = (AppTheme)adw_combo_row_get_selected(ADW_COMBO_ROW(obj));
     config_apply_theme(app);
     notify_daemon_settings(app);
 }
+static gboolean deferred_rebuild_cb(gpointer d) {
+    AppState *app = (AppState *)d;
+    if (!app->quitting) {
+        launcher_rebuild_ui(app);
+        launcher_toast(app, T(app, STR_TOAST_LANG_CHANGED));
+    }
+    return G_SOURCE_REMOVE;
+}
+static void on_lang_changed(GObject *obj, GParamSpec *p, gpointer d) {
+    (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
+    guint sel = adw_combo_row_get_selected(ADW_COMBO_ROW(obj));
+    if (sel >= LANG_COUNT) return;
+    if ((AppLang)sel == app->settings.lang) return;
+    app->settings.lang = (AppLang)sel;
+    notify_daemon_settings(app);
+    g_idle_add(deferred_rebuild_cb, app);
+}
 static void on_spin_scale(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.default_scale = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_spin_opacity(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.default_opacity = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_spin_speed(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
     app->settings.default_speed = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
     notify_daemon_settings(app);
 }
@@ -1131,35 +1200,35 @@ static GtkWidget *build_active_page(AppState *app) {
     gtk_widget_set_margin_bottom(outer, 20);
 
     GtkWidget *trailing = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    app->active_status_pill = gtk_label_new("0 ativos");
+    app->active_status_pill = gtk_label_new("0");
     gtk_widget_add_css_class(app->active_status_pill, "gifanima-stat-pill");
     gtk_box_append(GTK_BOX(trailing), app->active_status_pill);
 
     GtkWidget *add_btn = gtk_button_new();
     GtkWidget *ac = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_append(GTK_BOX(ac), gtk_image_new_from_icon_name("list-add-symbolic"));
-    gtk_box_append(GTK_BOX(ac), gtk_label_new("Adicionar"));
+    gtk_box_append(GTK_BOX(ac), gtk_label_new(T(app, STR_BTN_ADD)));
     gtk_button_set_child(GTK_BUTTON(add_btn), ac);
     gtk_widget_add_css_class(add_btn, "suggested-action");
     g_signal_connect(add_btn, "clicked", G_CALLBACK(on_add_local_clicked), app);
     gtk_box_append(GTK_BOX(trailing), add_btn);
 
     gtk_box_append(GTK_BOX(outer), make_page_header(
-        "GIFs na Tela",
-        "Clique e arraste para mover • Botão direito para opções • Scroll para tamanho",
+        T(app, STR_ACTIVE_TITLE),
+        T(app, STR_ACTIVE_SUB),
         trailing));
 
     /* Quick control strip */
     GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *bp = gtk_button_new_with_label("Pausar todos");
+    GtkWidget *bp = gtk_button_new_with_label(T(app, app->all_paused ? STR_RESUME_ALL : STR_PAUSE_ALL));
     g_signal_connect(bp, "clicked", G_CALLBACK(on_pause_all_clicked), app);
-    GtkWidget *bh = gtk_button_new_with_label("Ocultar todos");
+    GtkWidget *bh = gtk_button_new_with_label(T(app, app->all_hidden ? STR_SHOW_ALL : STR_HIDE_ALL));
     g_signal_connect(bh, "clicked", G_CALLBACK(on_hide_all_clicked), app);
-    GtkWidget *bc = gtk_button_new_with_label("Centralizar");
+    GtkWidget *bc = gtk_button_new_with_label(T(app, STR_CENTER_ALL));
     g_signal_connect(bc, "clicked", G_CALLBACK(on_center_all_clicked), app);
     GtkWidget *bs = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_set_hexpand(bs, TRUE);
-    GtkWidget *bcl = gtk_button_new_with_label("Limpar");
+    GtkWidget *bcl = gtk_button_new_with_label(T(app, STR_CLEAR_ALL));
     gtk_widget_add_css_class(bcl, "flat");
     gtk_widget_add_css_class(bcl, "destructive-action");
     g_signal_connect(bcl, "clicked", G_CALLBACK(on_clear_all_clicked), app);
@@ -1214,12 +1283,11 @@ static GtkWidget *build_active_page(AppState *app) {
         g_free(ic128);
     }
 
-    GtkWidget *etitle = gtk_label_new("Sua tela está vazia");
+    GtkWidget *etitle = gtk_label_new(T(app, STR_EMPTY_TITLE));
     gtk_widget_add_css_class(etitle, "title-1");
     gtk_box_append(GTK_BOX(empty), etitle);
 
-    GtkWidget *edesc = gtk_label_new(
-        "Adicione um GIF ou PNG animado do seu computador ou explore a galeria online de anime chibi.");
+    GtkWidget *edesc = gtk_label_new(T(app, STR_EMPTY_DESC));
     gtk_label_set_wrap(GTK_LABEL(edesc), TRUE);
     gtk_label_set_justify(GTK_LABEL(edesc), GTK_JUSTIFY_CENTER);
     gtk_label_set_max_width_chars(GTK_LABEL(edesc), 52);
@@ -1229,11 +1297,11 @@ static GtkWidget *build_active_page(AppState *app) {
     GtkWidget *ebtns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_widget_set_halign(ebtns, GTK_ALIGN_CENTER);
     gtk_widget_set_margin_top(ebtns, 8);
-    GtkWidget *eb1 = gtk_button_new_with_label("Escolher arquivo local");
+    GtkWidget *eb1 = gtk_button_new_with_label(T(app, STR_EMPTY_LOCAL));
     gtk_widget_add_css_class(eb1, "suggested-action");
     gtk_widget_add_css_class(eb1, "pill");
     g_signal_connect(eb1, "clicked", G_CALLBACK(on_add_local_clicked), app);
-    GtkWidget *eb2 = gtk_button_new_with_label("Explorar online");
+    GtkWidget *eb2 = gtk_button_new_with_label(T(app, STR_EMPTY_ONLINE));
     gtk_widget_add_css_class(eb2, "pill");
     g_signal_connect(eb2, "clicked", G_CALLBACK(on_go_online_clicked), app);
     gtk_box_append(GTK_BOX(ebtns), eb1);
@@ -1256,22 +1324,22 @@ static GtkWidget *build_library_page(AppState *app) {
 
     GtkWidget *trailing = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *folder_btn = gtk_button_new_from_icon_name("folder-open-symbolic");
-    gtk_widget_set_tooltip_text(folder_btn, "Abrir pasta da biblioteca");
+    gtk_widget_set_tooltip_text(folder_btn, T(app, STR_LIB_OPEN_DIR));
     g_signal_connect(folder_btn, "clicked", G_CALLBACK(on_open_lib_folder), app);
     gtk_box_append(GTK_BOX(trailing), folder_btn);
 
-    GtkWidget *imp_btn = gtk_button_new_with_label("Importar GIF / PNG");
+    GtkWidget *imp_btn = gtk_button_new_with_label(T(app, STR_LIB_IMPORT));
     gtk_widget_add_css_class(imp_btn, "suggested-action");
     g_signal_connect(imp_btn, "clicked", G_CALLBACK(on_add_local_clicked), app);
     gtk_box_append(GTK_BOX(trailing), imp_btn);
 
     gtk_box_append(GTK_BOX(outer), make_page_header(
-        "Biblioteca Local",
-        "Seus GIFs e APNGs animados salvos (imagens estáticas são filtradas automaticamente)",
+        T(app, STR_LIB_TITLE),
+        T(app, STR_LIB_SUB),
         trailing));
 
     app->library_search = gtk_search_entry_new();
-    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app->library_search), "Buscar na biblioteca local...");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app->library_search), T(app, STR_LIB_SEARCH));
     g_signal_connect(app->library_search, "search-changed", G_CALLBACK(on_lib_search_changed), app);
     gtk_box_append(GTK_BOX(outer), app->library_search);
 
@@ -1290,10 +1358,9 @@ static GtkWidget *build_library_page(AppState *app) {
     gtk_box_append(GTK_BOX(content), app->library_flow);
 
     GtkWidget *empty = adw_status_page_new();
-    adw_status_page_set_icon_name(ADW_STATUS_PAGE(empty), "folder-pictures-symbolic");
-    adw_status_page_set_title(ADW_STATUS_PAGE(empty), "Nenhum GIF salvo ainda");
-    adw_status_page_set_description(ADW_STATUS_PAGE(empty),
-        "Importe arquivos .gif ou .png do computador ou baixe do repositório online.");
+    adw_status_page_set_icon_name(ADW_STATUS_PAGE(empty), "gifanima-library-symbolic");
+    adw_status_page_set_title(ADW_STATUS_PAGE(empty), T(app, STR_LIB_EMPTY_TITLE));
+    adw_status_page_set_description(ADW_STATUS_PAGE(empty), T(app, STR_LIB_EMPTY_DESC));
     gtk_widget_set_vexpand(empty, TRUE);
     app->library_empty = empty;
     gtk_box_append(GTK_BOX(content), empty);
@@ -1325,19 +1392,18 @@ static GtkWidget *build_online_page(AppState *app) {
     gtk_box_append(GTK_BOX(trailing), app->online_source_dropdown);
 
     GtkWidget *ref_btn = gtk_button_new_from_icon_name("view-refresh-symbolic");
-    gtk_widget_set_tooltip_text(ref_btn, "Atualizar galeria");
+    gtk_widget_set_tooltip_text(ref_btn, T(app, STR_ONL_REFRESH_TT));
     g_signal_connect(ref_btn, "clicked", G_CALLBACK(on_online_refresh), app);
     gtk_box_append(GTK_BOX(trailing), ref_btn);
 
     gtk_box_append(GTK_BOX(outer), make_page_header(
-        "Repositório Online",
-        "Somente GIFs e APNGs animados de anime (com foco em fundo transparente SFW)",
+        T(app, STR_ONL_TITLE),
+        T(app, STR_ONL_SUB),
         trailing));
 
     /* Custom tag search for Safebooru */
     app->online_search_entry = gtk_search_entry_new();
-    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app->online_search_entry),
-        "Buscar personagem/tag no Safebooru (ex: naruto, frieren, goku, bocchi) + Enter...");
+    gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app->online_search_entry), T(app, STR_ONL_SEARCH));
     g_signal_connect(app->online_search_entry, "activate", G_CALLBACK(on_online_search_activate), app);
     gtk_box_append(GTK_BOX(outer), app->online_search_entry);
 
@@ -1374,7 +1440,7 @@ static GtkWidget *build_online_page(AppState *app) {
     gtk_widget_set_valign(app->online_flow, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(vbox), app->online_flow);
 
-    app->online_load_more_btn = gtk_button_new_with_label("Carregar mais GIFs");
+    app->online_load_more_btn = gtk_button_new_with_label(T(app, STR_ONL_LOAD_MORE));
     gtk_widget_set_halign(app->online_load_more_btn, GTK_ALIGN_CENTER);
     gtk_widget_add_css_class(app->online_load_more_btn, "pill");
     g_signal_connect(app->online_load_more_btn, "clicked", G_CALLBACK(on_online_more), app);
@@ -1388,36 +1454,85 @@ static GtkWidget *build_online_page(AppState *app) {
 static GtkWidget *build_settings_page(AppState *app) {
     GtkWidget *page = adw_preferences_page_new();
 
+    /* Idioma, Aparência & Padrões (placed first for easy discovery!) */
+    GtkWidget *g_def = adw_preferences_group_new();
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_def), T(app, STR_SET_LOOK_GROUP));
+
+    const char *langs[LANG_COUNT + 1];
+    for (int i = 0; i < LANG_COUNT; i++) langs[i] = g_lang_names[i];
+    langs[LANG_COUNT] = NULL;
+    GtkStringList *llist = gtk_string_list_new(langs);
+    GtkWidget *cb_lang = adw_combo_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cb_lang), T(app, STR_SET_LANG));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(cb_lang), T(app, STR_SET_LANG_SUB));
+    adw_combo_row_set_model(ADW_COMBO_ROW(cb_lang), G_LIST_MODEL(llist));
+    adw_combo_row_set_selected(ADW_COMBO_ROW(cb_lang), (guint)app->settings.lang);
+    g_object_unref(llist);
+    g_signal_connect(cb_lang, "notify::selected", G_CALLBACK(on_lang_changed), app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), cb_lang);
+
+    const char *themes[] = { T(app, STR_THEME_DARK), T(app, STR_THEME_SYS), T(app, STR_THEME_LIGHT), NULL };
+    GtkStringList *tlist = gtk_string_list_new(themes);
+    GtkWidget *cb_theme = adw_combo_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cb_theme), T(app, STR_SET_THEME));
+    adw_combo_row_set_model(ADW_COMBO_ROW(cb_theme), G_LIST_MODEL(tlist));
+    adw_combo_row_set_selected(ADW_COMBO_ROW(cb_theme), (guint)app->settings.theme);
+    g_object_unref(tlist);
+    g_signal_connect(cb_theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), cb_theme);
+
+    GtkWidget *sp_scale = adw_spin_row_new_with_range(0.25, 3.0, 0.05);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_scale), T(app, STR_SET_DEF_SCALE));
+    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_scale), 2);
+    adw_spin_row_set_value(ADW_SPIN_ROW(sp_scale), app->settings.default_scale);
+    g_signal_connect(sp_scale, "notify::value", G_CALLBACK(on_spin_scale), app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_scale);
+
+    GtkWidget *sp_op = adw_spin_row_new_with_range(0.2, 1.0, 0.05);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_op), T(app, STR_SET_DEF_OPACITY));
+    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_op), 2);
+    adw_spin_row_set_value(ADW_SPIN_ROW(sp_op), app->settings.default_opacity);
+    g_signal_connect(sp_op, "notify::value", G_CALLBACK(on_spin_opacity), app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_op);
+
+    GtkWidget *sp_spd = adw_spin_row_new_with_range(0.25, 3.0, 0.25);
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_spd), T(app, STR_SET_DEF_SPEED));
+    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_spd), 2);
+    adw_spin_row_set_value(ADW_SPIN_ROW(sp_spd), app->settings.default_speed);
+    g_signal_connect(sp_spd, "notify::value", G_CALLBACK(on_spin_speed), app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_spd);
+
+    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g_def));
+
     /* Comportamento & Bandeja */
     GtkWidget *g_sys = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_sys), "Sistema e Bandeja");
-    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g_sys),
-        "O gifanima roda na bandeja do sistema por padrão para manter seus GIFs sempre ativos.");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_sys), T(app, STR_SET_SYS_GROUP));
+    adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g_sys), T(app, STR_SET_SYS_DESC));
 
     GtkWidget *sw_tray = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_tray), "Executar na bandeja do sistema");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_tray), "Ao fechar o launcher, o app continua ativo na bandeja");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_tray), T(app, STR_SET_TRAY));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_tray), T(app, STR_SET_TRAY_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_tray), app->settings.tray_enabled);
     g_signal_connect(sw_tray, "notify::active", G_CALLBACK(on_sw_tray), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_tray);
 
     GtkWidget *sw_min = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_min), "Iniciar minimizado na bandeja");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_min), "Mostra apenas os GIFs ao abrir o aplicativo");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_min), T(app, STR_SET_MIN));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_min), T(app, STR_SET_MIN_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_min), app->settings.start_minimized);
     g_signal_connect(sw_min, "notify::active", G_CALLBACK(on_sw_min), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_min);
 
     GtkWidget *sw_restore = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_restore), "Restaurar sessão anterior");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_restore), "Reabre automaticamente seus GIFs nas mesmas posições");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_restore), T(app, STR_SET_RESTORE));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_restore), T(app, STR_SET_RESTORE_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_restore), app->settings.restore_session);
     g_signal_connect(sw_restore, "notify::active", G_CALLBACK(on_sw_restore), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_restore);
 
     GtkWidget *sw_auto = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_auto), "Iniciar com o Linux");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_auto), "Cria atalho em ~/.config/autostart/gifanima.desktop");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_auto), T(app, STR_SET_AUTO_LINUX));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_auto), T(app, STR_SET_AUTO_LINUX_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_auto), app->settings.autostart);
     g_signal_connect(sw_auto, "notify::active", G_CALLBACK(on_sw_autostart), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_auto);
@@ -1426,75 +1541,37 @@ static GtkWidget *build_settings_page(AppState *app) {
 
     /* Comportamento do Overlay */
     GtkWidget *g_ov = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_ov), "Sobreposição (Overlay)");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_ov), T(app, STR_SET_OV_GROUP));
 
     GtkWidget *sw_top = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_top), "Sempre acima de todas as janelas");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_top), "Ligado: por cima de tudo • Desligado: apenas na área de trabalho (LAYER_BOTTOM)");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_top), T(app, STR_SET_ONTOP));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_top), T(app, STR_SET_ONTOP_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_top), app->settings.always_on_top);
     g_signal_connect(sw_top, "notify::active", G_CALLBACK(on_sw_ontop), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_top);
 
     GtkWidget *sw_lock = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_lock), "Travar novos GIFs automaticamente");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_lock), "Evita mover GIFs recém-adicionados por acidente");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_lock), T(app, STR_SET_LOCKNEW));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_lock), T(app, STR_SET_LOCKNEW_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_lock), app->settings.lock_new_gifs);
     g_signal_connect(sw_lock, "notify::active", G_CALLBACK(on_sw_locknew), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_lock);
 
     GtkWidget *sw_scr = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_scr), "Redimensionar com scroll do mouse");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_scr), "Role sobre um GIF destravado para ajustar o tamanho");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_scr), T(app, STR_SET_SCROLL));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_scr), T(app, STR_SET_SCROLL_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_scr), app->settings.scroll_resize);
     g_signal_connect(sw_scr, "notify::active", G_CALLBACK(on_sw_scroll), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_scr);
 
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g_ov));
 
-    /* Padrões & Aparência */
-    GtkWidget *g_def = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_def), "Aparência e Padrões");
-
-    const char *themes[] = { "Escuro", "Seguir sistema", "Claro", NULL };
-    GtkStringList *tlist = gtk_string_list_new(themes);
-    GtkWidget *cb_theme = adw_combo_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(cb_theme), "Tema da interface");
-    adw_combo_row_set_model(ADW_COMBO_ROW(cb_theme), G_LIST_MODEL(tlist));
-    adw_combo_row_set_selected(ADW_COMBO_ROW(cb_theme), (guint)app->settings.theme);
-    g_object_unref(tlist);
-    g_signal_connect(cb_theme, "notify::selected", G_CALLBACK(on_theme_changed), app);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), cb_theme);
-
-    GtkWidget *sp_scale = adw_spin_row_new_with_range(0.25, 3.0, 0.05);
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_scale), "Escala padrão");
-    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_scale), 2);
-    adw_spin_row_set_value(ADW_SPIN_ROW(sp_scale), app->settings.default_scale);
-    g_signal_connect(sp_scale, "notify::value", G_CALLBACK(on_spin_scale), app);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_scale);
-
-    GtkWidget *sp_op = adw_spin_row_new_with_range(0.2, 1.0, 0.05);
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_op), "Opacidade padrão");
-    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_op), 2);
-    adw_spin_row_set_value(ADW_SPIN_ROW(sp_op), app->settings.default_opacity);
-    g_signal_connect(sp_op, "notify::value", G_CALLBACK(on_spin_opacity), app);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_op);
-
-    GtkWidget *sp_spd = adw_spin_row_new_with_range(0.25, 3.0, 0.25);
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sp_spd), "Velocidade padrão");
-    adw_spin_row_set_digits(ADW_SPIN_ROW(sp_spd), 2);
-    adw_spin_row_set_value(ADW_SPIN_ROW(sp_spd), app->settings.default_speed);
-    g_signal_connect(sp_spd, "notify::value", G_CALLBACK(on_spin_speed), app);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_def), sp_spd);
-
-    adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g_def));
-
     /* Formatos */
     GtkWidget *g_fmt = adw_preferences_group_new();
-    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_fmt), "Formatos Aceitos");
+    adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_fmt), T(app, STR_SET_FMT_GROUP));
     GtkWidget *row_fmt = adw_action_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row_fmt), "GIF (.gif) e PNG / APNG (.png)");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(row_fmt),
-        "Outros formatos são filtrados automaticamente para manter leveza e transparência perfeita.");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row_fmt), T(app, STR_SET_FMT_TITLE));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(row_fmt), T(app, STR_SET_FMT_SUB));
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_fmt), row_fmt);
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g_fmt));
 
@@ -1503,11 +1580,8 @@ static GtkWidget *build_settings_page(AppState *app) {
 
 static GtkWidget *build_about_page(AppState *app) {
     GtkWidget *sp = adw_status_page_new();
-    adw_status_page_set_title(ADW_STATUS_PAGE(sp), "gifanima");
-    adw_status_page_set_description(ADW_STATUS_PAGE(sp),
-        "Versão 2.5.4 • Ultra-Low RAM Wayland Engine + Linux AppImage\n"
-        "Somente GIFs animados transparentes, modo Desktop ou Overlay.\n\n"
-        "6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.");
+    adw_status_page_set_title(ADW_STATUS_PAGE(sp), T(app, STR_ABOUT_TITLE));
+    adw_status_page_set_description(ADW_STATUS_PAGE(sp), T(app, STR_ABOUT_DESC_LINUX));
     char *ic128 = config_find_asset(app, "icons/hicolor/128x128/apps/gifanima.png");
     if (ic128 || app->icon_path) {
         GdkTexture *tex = gdk_texture_new_from_filename(ic128 ? ic128 : app->icon_path, NULL);
@@ -1517,6 +1591,20 @@ static GtkWidget *build_about_page(AppState *app) {
         }
     }
     g_free(ic128);
+
+    GtkWidget *gh_btn = gtk_button_new();
+    GtkWidget *gh_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(gh_box, GTK_ALIGN_CENTER);
+    GtkWidget *gh_ic = gtk_image_new_from_icon_name("gifanima-github-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(gh_ic), 18);
+    gtk_box_append(GTK_BOX(gh_box), gh_ic);
+    gtk_box_append(GTK_BOX(gh_box), gtk_label_new(T(app, STR_ABOUT_OPEN_GITHUB)));
+    gtk_button_set_child(GTK_BUTTON(gh_btn), gh_box);
+    gtk_widget_add_css_class(gh_btn, "suggested-action");
+    gtk_widget_add_css_class(gh_btn, "pill");
+    gtk_widget_set_halign(gh_btn, GTK_ALIGN_CENTER);
+    g_signal_connect(gh_btn, "clicked", G_CALLBACK(on_open_github_clicked), app);
+    adw_status_page_set_child(ADW_STATUS_PAGE(sp), gh_btn);
     return sp;
 }
 
@@ -1533,7 +1621,7 @@ static GtkWidget *make_nav_row(const char *icon_name, const char *label, const c
     gtk_widget_set_margin_bottom(box, 8);
 
     GtkWidget *ic = gtk_image_new_from_icon_name(icon_name);
-    gtk_image_set_pixel_size(GTK_IMAGE(ic), 17);
+    gtk_image_set_pixel_size(GTK_IMAGE(ic), 20);
     gtk_box_append(GTK_BOX(box), ic);
 
     GtkWidget *lbl = gtk_label_new(label);
@@ -1639,32 +1727,14 @@ void launcher_quit(AppState *app) {
     g_application_quit(G_APPLICATION(app->gtk_app));
 }
 
-void launcher_build(AppState *app) {
-    if (app->launcher_window) return;
-
-    app->active_previews  = g_ptr_array_new();
-    app->library_previews = g_ptr_array_new();
-    app->online_previews  = g_ptr_array_new();
-
-    GtkWidget *win = adw_application_window_new(GTK_APPLICATION(app->gtk_app));
-    gtk_window_set_title(GTK_WINDOW(win), "gifanima");
-    gtk_window_set_icon_name(GTK_WINDOW(win), "io.github.gifanima");
-    gtk_window_set_default_icon_name("io.github.gifanima");
-    gtk_window_set_default_size(GTK_WINDOW(win), 1060, 680);
-    gtk_widget_set_size_request(win, 620, 480);
-    gtk_widget_add_css_class(win, "gifanima-launcher");
-    g_signal_connect(win, "close-request", G_CALLBACK(on_launcher_close_request), app);
-    app->launcher_window = win;
-
-    app->toast_overlay = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
-
+static GtkWidget *build_launcher_content(AppState *app) {
     /* Main split layout */
     GtkWidget *root_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 
     /* Sidebar — fixed width, never stretches in fullscreen */
     GtkWidget *sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_add_css_class(sidebar, "gifanima-sidebar");
-    gtk_widget_set_size_request(sidebar, 232, -1);
+    gtk_widget_set_size_request(sidebar, 238, -1);
     gtk_widget_set_hexpand(sidebar, FALSE);
     gtk_widget_set_halign(sidebar, GTK_ALIGN_START);
 
@@ -1691,7 +1761,7 @@ void launcher_build(AppState *app) {
     GtkWidget *btitle = gtk_label_new("gifanima");
     gtk_label_set_xalign(GTK_LABEL(btitle), 0.0f);
     gtk_widget_add_css_class(btitle, "gifanima-brand-title");
-    GtkWidget *bsub = gtk_label_new(gtk_layer_is_supported() ? "Wayland Overlay" : "Desktop Overlay");
+    GtkWidget *bsub = gtk_label_new(gtk_layer_is_supported() ? T(app, STR_BRAND_SUB_WAYLAND) : T(app, STR_BRAND_SUB_DESKTOP));
     gtk_label_set_xalign(GTK_LABEL(bsub), 0.0f);
     gtk_widget_add_css_class(bsub, "gifanima-brand-sub");
     gtk_box_append(GTK_BOX(bt), btitle);
@@ -1708,7 +1778,7 @@ void launcher_build(AppState *app) {
     GtkWidget *sac = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(sac, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(sac), gtk_image_new_from_icon_name("list-add-symbolic"));
-    gtk_box_append(GTK_BOX(sac), gtk_label_new("Adicionar GIF"));
+    gtk_box_append(GTK_BOX(sac), gtk_label_new(T(app, STR_BTN_ADD_GIF)));
     gtk_button_set_child(GTK_BUTTON(side_add), sac);
     gtk_widget_add_css_class(side_add, "suggested-action");
     gtk_widget_set_margin_start(side_add, 12);
@@ -1717,29 +1787,47 @@ void launcher_build(AppState *app) {
     g_signal_connect(side_add, "clicked", G_CALLBACK(on_add_local_clicked), app);
     gtk_box_append(GTK_BOX(sidebar), side_add);
 
-    /* Nav list */
+    /* Nav list with custom crisp symbolic SVG icons */
     app->nav_list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(app->nav_list), GTK_SELECTION_SINGLE);
     gtk_widget_add_css_class(app->nav_list, "navigation-sidebar");
     gtk_widget_set_vexpand(app->nav_list, TRUE);
 
-    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("preferences-desktop-display-symbolic", "Na Tela", "active", &app->active_count_label));
-    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("folder-pictures-symbolic", "Biblioteca", "library", &app->library_count_label));
-    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("folder-download-symbolic", "Online", "online", NULL));
-    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("emblem-system-symbolic", "Configurações", "settings", NULL));
-    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("help-about-symbolic", "Sobre", "about", NULL));
+    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("gifanima-active-symbolic",   T(app, STR_NAV_ACTIVE),   "active",   &app->active_count_label));
+    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("gifanima-library-symbolic",  T(app, STR_NAV_LIBRARY),  "library",  &app->library_count_label));
+    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("gifanima-online-symbolic",   T(app, STR_NAV_ONLINE),   "online",   NULL));
+    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("gifanima-settings-symbolic", T(app, STR_NAV_SETTINGS), "settings", NULL));
+    gtk_list_box_append(GTK_LIST_BOX(app->nav_list), make_nav_row("gifanima-about-symbolic",    T(app, STR_NAV_ABOUT),    "about",    NULL));
     g_signal_connect(app->nav_list, "row-selected", G_CALLBACK(on_nav_selected), app);
     gtk_box_append(GTK_BOX(sidebar), app->nav_list);
 
-    /* Sidebar footer with quit button */
-    GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    /* Sidebar footer with GitHub link + Quit button */
+    GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     gtk_widget_set_margin_start(foot, 12);
     gtk_widget_set_margin_end(foot, 12);
     gtk_widget_set_margin_bottom(foot, 12);
+
+    GtkWidget *ghbtn = gtk_button_new();
+    GtkWidget *ghrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_halign(ghrow, GTK_ALIGN_CENTER);
+    GtkWidget *ghic = gtk_image_new_from_icon_name("gifanima-github-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(ghic), 17);
+    gtk_box_append(GTK_BOX(ghrow), ghic);
+    gtk_box_append(GTK_BOX(ghrow), gtk_label_new(T(app, STR_BTN_GITHUB)));
+    gtk_button_set_child(GTK_BUTTON(ghbtn), ghrow);
+    gtk_widget_add_css_class(ghbtn, "gifanima-github-btn");
+    gtk_widget_set_tooltip_text(ghbtn, APP_GITHUB_URL);
+    gtk_widget_set_hexpand(ghbtn, TRUE);
+    g_signal_connect(ghbtn, "clicked", G_CALLBACK(on_open_github_clicked), app);
+    gtk_box_append(GTK_BOX(foot), ghbtn);
+
     GtkWidget *qbtn = gtk_button_new();
     GtkWidget *qrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_append(GTK_BOX(qrow), gtk_image_new_from_icon_name("application-exit-symbolic"));
-    gtk_box_append(GTK_BOX(qrow), gtk_label_new("Encerrar app"));
+    gtk_widget_set_halign(qrow, GTK_ALIGN_CENTER);
+    GtkWidget *qic = gtk_image_new_from_icon_name("gifanima-quit-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(qic), 16);
+    gtk_box_append(GTK_BOX(qrow), qic);
+    gtk_box_append(GTK_BOX(qrow), gtk_label_new(T(app, STR_BTN_QUIT)));
     gtk_button_set_child(GTK_BUTTON(qbtn), qrow);
     gtk_widget_add_css_class(qbtn, "flat");
     gtk_widget_set_hexpand(qbtn, TRUE);
@@ -1755,7 +1843,6 @@ void launcher_build(AppState *app) {
     gtk_widget_set_vexpand(right, TRUE);
     GtkWidget *hbar = adw_header_bar_new();
     adw_header_bar_set_show_title(ADW_HEADER_BAR(hbar), FALSE);
-    /* Hide duplicate tiny app icon injected by system gtk-decoration-layout=icon:... */
     adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(hbar), ":minimize,maximize,close");
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(right), hbar);
 
@@ -1776,17 +1863,69 @@ void launcher_build(AppState *app) {
     gtk_widget_set_vexpand(orb_area, TRUE);
     gtk_widget_set_can_target(orb_area, FALSE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(orb_area), draw_ambient_pink_orb, app, NULL);
+    if (g_orb_area) {
+        g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
+    }
     g_orb_area = orb_area;
     g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
     gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
     gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
     gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
 
-    if (g_orb_timer_id) g_source_remove(g_orb_timer_id);
-    g_orb_timer_id = g_timeout_add(160, on_orb_tick, app);
+    return bg_overlay;
+}
 
+void launcher_rebuild_ui(AppState *app) {
+    if (!app || !app->launcher_window || !app->toast_overlay || app->quitting) return;
+    const char *cur_page = app->view_stack ? adw_view_stack_get_visible_child_name(app->view_stack) : "settings";
+    char *keep_page = g_strdup(cur_page ? cur_page : "settings");
+
+    app->rebuilding_ui = true;
+    clear_online_item_refs(app);
+    clear_flow_and_previews(NULL, app->active_previews);
+    clear_flow_and_previews(NULL, app->library_previews);
+    clear_flow_and_previews(NULL, app->online_previews);
+    app->active_flow = app->library_flow = app->online_flow = NULL;
+    app->online_pills_source = -1;
+    app->library_loaded = false;
+
+    GtkWidget *content = build_launcher_content(app);
+    adw_toast_overlay_set_child(app->toast_overlay, content);
+    launcher_show_page(app, keep_page);
+    launcher_refresh_active(app);
+    if (g_strcmp0(keep_page, "online") == 0 && app->online_items && app->online_items->len > 0) {
+        launcher_refresh_online_ui(app);
+    }
+    app->rebuilding_ui = false;
+    g_free(keep_page);
+}
+
+void launcher_build(AppState *app) {
+    if (app->launcher_window) return;
+
+    app->active_previews  = g_ptr_array_new();
+    app->library_previews = g_ptr_array_new();
+    app->online_previews  = g_ptr_array_new();
+
+    GtkWidget *win = adw_application_window_new(GTK_APPLICATION(app->gtk_app));
+    gtk_window_set_title(GTK_WINDOW(win), "gifanima");
+    gtk_window_set_icon_name(GTK_WINDOW(win), "io.github.gifanima");
+    gtk_window_set_default_icon_name("io.github.gifanima");
+    gtk_window_set_default_size(GTK_WINDOW(win), 1060, 680);
+    gtk_widget_set_size_request(win, 620, 480);
+    gtk_widget_add_css_class(win, "gifanima-launcher");
+    g_signal_connect(win, "close-request", G_CALLBACK(on_launcher_close_request), app);
+    app->launcher_window = win;
+
+    app->toast_overlay = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
+    app->rebuilding_ui = true;
+    GtkWidget *bg_overlay = build_launcher_content(app);
     adw_toast_overlay_set_child(app->toast_overlay, bg_overlay);
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), GTK_WIDGET(app->toast_overlay));
+    app->rebuilding_ui = false;
+
+    if (g_orb_timer_id) g_source_remove(g_orb_timer_id);
+    g_orb_timer_id = g_timeout_add(220, on_orb_tick, app);
 
     /* Initial selection — defer heavy library decoding until user opens Biblioteca tab! */
     GtkListBoxRow *first = gtk_list_box_get_row_at_index(GTK_LIST_BOX(app->nav_list), 0);

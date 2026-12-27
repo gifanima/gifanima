@@ -1,8 +1,14 @@
-# gifanima v2.5.0
+# gifanima v2.6.0
 
 Aplicativo nativo ultra-leve para **Windows** e **Linux** que mantém múltiplos GIFs animados transparentes e desktop pets direto na sua tela — acima de todas as janelas ou apenas na área de trabalho.
 
 Site oficial: https://gifanima.github.io/
+
+## Novidades da v2.6.0
+- **10 idiomas integrados** (Português BR, English, Español, Français, Deutsch, Italiano, Русский, 日本語, 中文 简体, 한국어) com troca em tempo real nas Configurações (launcher, menu de contexto e bandeja).
+- **Botão direto para o GitHub** na barra lateral e na tela Sobre (Windows e Linux).
+- **Tipografia e ícones renovados:** fontes OFL embutidas (`Bricolage Grotesque` + `Plus Jakarta Sans`) e novos ícones vetoriais personalizados.
+- **Mais estabilidade e menor consumo:** buffer do orbe reduzido (64×40), reutilização de `HDC` de scratch e sessão `WinHTTP` no Windows, parser JSON resistente a chaves `}`, throttle de IPC em sliders, fix de `WM_CAPTURECHANGED`, fix de drag relativo no Wayland sem Hyprland, fix de retry infinito de miniaturas com falha, sanitização de campos IPC e proteção contra `NULL` em requisições HTTP.
 
 ## Arquitetura
 

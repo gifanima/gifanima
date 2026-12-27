@@ -107,6 +107,7 @@ static void settings_set_defaults(AppSettings *s) {
     s->default_opacity = 1.0;
     s->default_speed   = 1.0;
     s->theme           = THEME_DARK;
+    s->lang            = LANG_PT_BR;
 }
 
 static bool autostart_file_exists(void) {
@@ -226,6 +227,7 @@ void config_load(AppState *app) {
             app->settings.default_opacity = CLAMP(json_get_double_safe(so, "default_opacity", 1.0), 0.15, 1.0);
             app->settings.default_speed   = CLAMP(json_get_double_safe(so, "default_speed", 1.0), 0.25, 3.0);
             app->settings.theme           = (AppTheme)CLAMP(json_get_int_safe(so, "theme", 0), 0, 2);
+            app->settings.lang            = i18n_lang_from_code(json_get_str_safe(so, "lang"));
         }
     }
 
@@ -289,6 +291,7 @@ void config_save(AppState *app) {
     json_builder_set_member_name(b, "default_opacity"); json_builder_add_double_value(b, isfinite(app->settings.default_opacity) ? app->settings.default_opacity : 1.0);
     json_builder_set_member_name(b, "default_speed");   json_builder_add_double_value(b, isfinite(app->settings.default_speed) ? app->settings.default_speed : 1.0);
     json_builder_set_member_name(b, "theme");           json_builder_add_int_value(b, (gint64)app->settings.theme);
+    json_builder_set_member_name(b, "lang");            json_builder_add_string_value(b, g_lang_codes[app->settings.lang]);
     json_builder_end_object(b);
 
     json_builder_set_member_name(b, "overlays");

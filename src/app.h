@@ -8,10 +8,12 @@
 #include <json-glib/json-glib.h>
 #include <cairo.h>
 #include <stdbool.h>
+#include "i18n.h"
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.5.4"
+#define APP_VERSION     "2.6.0"
+#define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 
 /* ---- Shared String Helper ---- */
 char *safe_utf8_dup(const char *s, const char *fallback);
@@ -76,6 +78,7 @@ typedef struct {
     double default_opacity;    /* Default: 1.0 */
     double default_speed;      /* Default: 1.0 */
     AppTheme theme;            /* Default: THEME_DARK */
+    AppLang lang;              /* Default: LANG_PT_BR */
 } AppSettings;
 
 /* ---- Overlay Item (each GIF on screen) ---- */
@@ -244,11 +247,13 @@ struct _AppState {
     int daemon_fd;
     GIOChannel *daemon_chan;
     guint daemon_watch_id;
+    guint reload_timer_id;
     char daemon_sock_path[256];
 
     /* Global state */
     bool initialized;
     bool quitting;
+    bool rebuilding_ui;
     bool start_hidden_flag;
     char *pending_add_path;
 };
@@ -309,6 +314,7 @@ const char *const *online_get_categories(OnlineSource source, int *out_count);
 
 /* ---- launcher.c ---- */
 void launcher_build(AppState *app);
+void launcher_rebuild_ui(AppState *app);
 void launcher_show(AppState *app);
 void launcher_show_page(AppState *app, const char *page_name);
 void launcher_refresh_active(AppState *app);

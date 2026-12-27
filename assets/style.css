@@ -1,4 +1,4 @@
-/* gifanima — Neutral Dark Obsidian UI + Soft Pink Accent + Inter Font */
+/* gifanima — Neutral Dark Obsidian UI + Soft Pink Accent + Bricolage Grotesque & Plus Jakarta Sans */
 
 /* Transparent overlay window */
 window.gifanima-overlay,
@@ -33,7 +33,7 @@ window.gifanima-overlay > *,
 /* Launcher surface hierarchy — exact neutral dark obsidian + animated blurred pink orb */
 window.gifanima-launcher {
     background-color: #08090e;
-    font-family: "Inter", "Adwaita Sans", "Noto Sans", sans-serif;
+    font-family: "Plus Jakarta Sans", "Inter", "Noto Sans", sans-serif;
 }
 
 window.gifanima-launcher toolbarview,
@@ -62,25 +62,43 @@ window.gifanima-launcher .boxed-list > row {
 }
 
 .gifanima-brand-title {
-    font-family: "Inter Display", "Inter", "Adwaita Sans", sans-serif;
-    font-size: 17px;
+    font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Inter", sans-serif;
+    font-size: 20px;
     font-weight: 700;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.03em;
 }
 
 .gifanima-brand-sub {
+    font-family: "Plus Jakarta Sans", "Inter", sans-serif;
     font-size: 11px;
     color: @pink_accent;
-    opacity: 0.92;
+    opacity: 0.94;
     font-weight: 600;
+    letter-spacing: 0.01em;
 }
 
 .gifanima-nav-row {
-    border-radius: 10px;
+    border-radius: 11px;
     margin: 2px 10px;
     padding: 3px 6px;
-    transition: background-color 120ms ease, border-color 120ms ease;
+    font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
     border-left: 3px solid transparent;
+}
+
+.gifanima-nav-row image {
+    opacity: 0.82;
+    transition: opacity 140ms ease;
+}
+
+.gifanima-nav-row:hover {
+    background-color: rgba(255, 255, 255, 0.045);
+}
+
+.gifanima-nav-row:hover image {
+    opacity: 1.0;
 }
 
 .gifanima-nav-row:selected {
@@ -89,11 +107,31 @@ window.gifanima-launcher .boxed-list > row {
     color: @accent_color;
 }
 
+.gifanima-nav-row:selected image {
+    opacity: 1.0;
+    color: @pink_accent;
+}
+
+.gifanima-github-btn {
+    background-color: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-weight: 600;
+    font-size: 12.5px;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.gifanima-github-btn:hover {
+    background-color: alpha(@accent_color, 0.14);
+    border-color: alpha(@accent_color, 0.38);
+}
+
 .gifanima-page-title {
-    font-family: "Inter Display", "Inter", "Adwaita Sans", sans-serif;
-    font-size: 22px;
+    font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Inter", sans-serif;
+    font-size: 25px;
     font-weight: 700;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.03em;
 }
 
 .gifanima-page-subtitle {

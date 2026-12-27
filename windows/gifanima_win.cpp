@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "resource.h"
+#include "../src/i18n.h"
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
@@ -261,7 +262,19 @@ static bool json_extract_str(const std::string &obj, const std::string &key, std
             else if (nc == 't') res.push_back('\t');
             else if (nc == '/') res.push_back('/');
             else if (nc == 'u' && p + 5 < obj.size()) {
-                res.push_back('?');
+                unsigned int cp = 0;
+                if (sscanf(obj.c_str() + p + 2, "%4x", &cp) == 1 && cp > 0) {
+                    if (cp < 0x80) {
+                        res.push_back((char)cp);
+                    } else if (cp < 0x800) {
+                        res.push_back((char)(0xC0 | (cp >> 6)));
+                        res.push_back((char)(0x80 | (cp & 0x3F)));
+                    } else {
+                        res.push_back((char)(0xE0 | (cp >> 12)));
+                        res.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                        res.push_back((char)(0x80 | (cp & 0x3F)));
+                    }
+                }
                 p += 4;
             } else res.push_back(nc);
             p += 2;
@@ -329,6 +342,30 @@ static std::vector<std::string> json_split_objects(const std::string &json, size
 }
 
 // ---- WinHTTP GET helper (handles query strings, redirects, strict timeout) ----
+// ---- Reusable WinHTTP Session (saves TLS handshakes & handle churn!) ----
+static std::mutex g_http_mtx;
+static HINTERNET g_http_sess = nullptr;
+
+static HINTERNET get_http_session() {
+    std::lock_guard<std::mutex> lk(g_http_mtx);
+    if (!g_http_sess) {
+        g_http_sess = WinHttpOpen(L"gifanima/2.6.0 (Windows)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (g_http_sess) {
+            WinHttpSetTimeouts(g_http_sess, 6000, 8000, 10000, 12000);
+        }
+    }
+    return g_http_sess;
+}
+
+static void close_http_session() {
+    std::lock_guard<std::mutex> lk(g_http_mtx);
+    if (g_http_sess) {
+        WinHttpCloseHandle(g_http_sess);
+        g_http_sess = nullptr;
+    }
+}
+
 static bool http_get_bytes(const std::string &url_utf8, std::vector<uint8_t> &out, size_t max_bytes = 10 * 1024 * 1024) {
     out.clear();
     std::wstring wurl = utf8_to_wide(url_utf8);
@@ -343,18 +380,16 @@ static bool http_get_bytes(const std::string &url_utf8, std::vector<uint8_t> &ou
     std::wstring full_path = std::wstring(path) + std::wstring(extra);
     if (full_path.empty()) full_path = L"/";
 
-    HINTERNET hSess = WinHttpOpen(L"gifanima/2.3.0 (Windows)", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET hSess = get_http_session();
     if (!hSess) return false;
-    WinHttpSetTimeouts(hSess, 6000, 8000, 10000, 12000);
 
     HINTERNET hConn = WinHttpConnect(hSess, host, uc.nPort, 0);
-    if (!hConn) { WinHttpCloseHandle(hSess); return false; }
+    if (!hConn) return false;
 
     DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", full_path.c_str(), nullptr, WINHTTP_NO_REFERER,
                                         WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
-    if (!hReq) { WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess); return false; }
+    if (!hReq) { WinHttpCloseHandle(hConn); return false; }
 
 #ifdef WINHTTP_OPTION_REDIRECT_POLICY
     DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
@@ -379,7 +414,6 @@ static bool http_get_bytes(const std::string &url_utf8, std::vector<uint8_t> &ou
     }
     WinHttpCloseHandle(hReq);
     WinHttpCloseHandle(hConn);
-    WinHttpCloseHandle(hSess);
     return ok && !out.empty();
 }
 
@@ -407,6 +441,7 @@ struct Settings {
     double default_scale   = 1.0;
     double default_opacity = 1.0;
     double default_speed   = 1.0;
+    AppLang lang           = LANG_PT_BR;
 };
 
 // ---- Ultra-compact pre-rasterized animated thumbnail strip ----
@@ -679,6 +714,7 @@ struct OverlayItem {
     std::unique_ptr<GifAsset> asset;
     std::unique_ptr<ThumbStrip> thumb;
     bool thumb_loading = false;
+    bool thumb_failed = false;
 
     HWND hwnd = nullptr;
     UINT_PTR timer_id = 0;
@@ -801,7 +837,10 @@ struct App {
     HICON hIcon = nullptr;
     HICON hIconSm = nullptr;
     HICON hIconTray = nullptr;
-    HFONT fTitle = nullptr, fSub = nullptr, fBody = nullptr, fBold = nullptr, fSm = nullptr;
+    HFONT fTitle = nullptr, fSub = nullptr, fBody = nullptr, fBold = nullptr, fSm = nullptr, fMini = nullptr;
+    std::vector<HANDLE> loaded_fonts;
+    HDC scratch_dc = nullptr; // Reusable DC for zero-churn thumbnail blits
+    int orb_tick_div = 0;
 
     // Cached GDI brushes & pens
     HBRUSH brBg = nullptr, brSidebar = nullptr, brCard = nullptr, brCardHov = nullptr;
@@ -817,9 +856,9 @@ struct App {
     HGDIOBJ back_old = nullptr;
     int back_w = 0, back_h = 0;
 
-    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (cached 96x60!)
-    static const int ORB_W = 96;
-    static const int ORB_H = 60;
+    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (cached 64x40!)
+    static const int ORB_W = 64;
+    static const int ORB_H = 40;
     HDC orb_dc = nullptr;
     HBITMAP orb_bm = nullptr;
     HGDIOBJ orb_old = nullptr;
@@ -940,7 +979,16 @@ struct App {
             DeleteDC(orb_dc);
             orb_dc = nullptr;
         }
+        if (scratch_dc) {
+            DeleteDC(scratch_dc);
+            scratch_dc = nullptr;
+        }
         orb_bits = nullptr;
+    }
+
+    HDC get_scratch_dc(HDC ref) {
+        if (!scratch_dc) scratch_dc = CreateCompatibleDC(ref);
+        return scratch_dc;
     }
 
     bool ensure_orb_buffer(HDC ref) {
@@ -976,6 +1024,29 @@ struct App {
 };
 
 static App G;
+
+static inline std::wstring TW(StrId id) {
+    return utf8_to_wide(tr_lang(G.settings.lang, id));
+}
+
+static const wchar_t *APP_GITHUB_URL_W = L"https://github.com/gifanima/gifanima";
+
+static void open_github_url() {
+    ShellExecuteW(G.launcher, L"open", APP_GITHUB_URL_W, nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+static void load_embedded_font(HINSTANCE hInst, UINT res_id) {
+    HRSRC hr = FindResourceW(hInst, MAKEINTRESOURCEW(res_id), RT_RCDATA);
+    if (!hr) return;
+    HGLOBAL hg = LoadResource(hInst, hr);
+    DWORD sz = SizeofResource(hInst, hr);
+    if (!hg || sz == 0) return;
+    const void *ptr = LockResource(hg);
+    if (!ptr) return;
+    DWORD installed = 0;
+    HANDLE fh = AddFontMemResourceEx(const_cast<void *>(ptr), sz, nullptr, &installed);
+    if (fh) G.loaded_fonts.push_back(fh);
+}
 
 // ---- Forward Declarations ----
 static void render_overlay(OverlayItem *ov, bool update_zorder = false);
@@ -1230,12 +1301,13 @@ static void replace_overlay_file(OverlayItem *ov, const std::wstring &path,
                                  const std::wstring &name, const std::string &src) {
     auto na = std::make_unique<GifAsset>();
     if (!na->load(path)) {
-        show_toast(L"Apenas GIFs animados válidos são aceitos");
+        show_toast(TW(STR_TOAST_STATIC_IGNORED));
         return;
     }
     ov->asset = std::move(na);
     ov->thumb.reset();
     ov->thumb_loading = false;
+    ov->thumb_failed = false;
     ov->path = path;
     ov->name = name.empty() ? pretty_name_from_path(path) : name;
     ov->source = src;
@@ -1245,7 +1317,7 @@ static void replace_overlay_file(OverlayItem *ov, const std::wstring &path,
     if (G.launcher && IsWindowVisible(G.launcher) && G.tab == TAB_ACTIVE) request_active_thumb(ov);
     schedule_save();
     refresh_cardview();
-    show_toast(L"GIF substituído na tela");
+    show_toast(TW(STR_TOAST_REPLACED));
 }
 
 // ---- Render Layered Per-Pixel Alpha Overlay ----
@@ -1339,9 +1411,10 @@ static void save_config() {
       << "    \"restore_session\": " << (G.settings.restore_session ? "true" : "false") << ",\n"
       << "    \"scroll_resize\": "   << (G.settings.scroll_resize ? "true" : "false") << ",\n"
       << "    \"autostart\": "       << (G.settings.autostart ? "true" : "false") << ",\n"
-      << "    \"default_scale\": "   << G.settings.default_scale << ",\n"
-      << "    \"default_opacity\": " << G.settings.default_opacity << ",\n"
-      << "    \"default_speed\": "   << G.settings.default_speed << "\n"
+      << "    \"default_scale\": "   << (std::isfinite(G.settings.default_scale) ? G.settings.default_scale : 1.0) << ",\n"
+      << "    \"default_opacity\": " << (std::isfinite(G.settings.default_opacity) ? G.settings.default_opacity : 1.0) << ",\n"
+      << "    \"default_speed\": "   << (std::isfinite(G.settings.default_speed) ? G.settings.default_speed : 1.0) << ",\n"
+      << "    \"lang\": "            << json_escape(g_lang_codes[G.settings.lang]) << "\n"
       << "  },\n  \"overlays\": [";
     for (size_t i = 0; i < G.overlays.size(); i++) {
         auto &ov = G.overlays[i];
@@ -1395,6 +1468,10 @@ static void load_config() {
         G.settings.default_scale   = std::clamp(json_extract_num(so, "default_scale", 1.0), 0.2, 3.5);
         G.settings.default_opacity = std::clamp(json_extract_num(so, "default_opacity", 1.0), 0.15, 1.0);
         G.settings.default_speed   = std::clamp(json_extract_num(so, "default_speed", 1.0), 0.25, 3.0);
+        std::string lcode;
+        if (json_extract_str(so, "lang", lcode)) {
+            G.settings.lang = i18n_lang_from_code(lcode.c_str());
+        }
     }
     // Always sync autostart toggle with the actual Windows Registry Run key
     G.settings.autostart = is_autostart_enabled();
@@ -1474,7 +1551,7 @@ static void update_tray(bool enable) {
         G.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         G.nid.uCallbackMessage = WM_TRAYICON;
         G.nid.hIcon = G.hIconTray ? G.hIconTray : (G.hIconSm ? G.hIconSm : G.hIcon);
-        wcscpy_s(G.nid.szTip, L"gifanima — GIFs Animados na Tela");
+        wcscpy_s(G.nid.szTip, L"gifanima");
         Shell_NotifyIconW(NIM_ADD, &G.nid);
         G.tray_added = true;
     } else if (!enable && G.tray_added) {
@@ -1492,13 +1569,14 @@ static void open_local_gif_dialog(const std::string &replace_id = "") {
     ofn.lpstrFilter = L"GIFs Animados (*.gif)\0*.gif\0\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH * 2;
-    ofn.lpstrTitle = replace_id.empty() ? L"Selecionar GIF Animado" : L"Substituir por GIF Animado";
+    std::wstring dlg_title = TW(replace_id.empty() ? STR_DLG_OPEN_TITLE : STR_DLG_REPLACE_TITLE);
+    ofn.lpstrTitle = dlg_title.c_str();
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     if (!GetOpenFileNameW(&ofn)) return;
 
     std::wstring src = file;
     if (!is_animated_gif_file(src)) {
-        show_toast(L"Selecione apenas GIFs animados (.gif com vários frames)");
+        show_toast(TW(STR_TOAST_STATIC_IGNORED));
         return;
     }
     std::wstring lib_path;
@@ -1513,7 +1591,7 @@ static void open_local_gif_dialog(const std::string &replace_id = "") {
             create_overlay_window(ov);
             if (G.launcher && IsWindowVisible(G.launcher) && G.tab == TAB_ACTIVE) request_active_thumb(ov);
             schedule_save();
-            show_toast(L"GIF adicionado à tela");
+            show_toast(TW(STR_TOAST_ADDED));
         }
     }
     G.library_loaded = false;
@@ -1702,26 +1780,26 @@ static void ctx_build_layout(OverlayItem *ov) {
     int th = 44;
     int tx = pad;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_PAUSE, 0,
-                      ov->paused ? L"Tocar" : L"Pausar", false, ov->paused});
+                      TW(ov->paused ? STR_CTX_PLAY : STR_CTX_PAUSE), false, ov->paused});
     tx += tw + gap;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_LOCK, 0,
-                      ov->locked ? L"Travado" : L"Travar", false, ov->locked});
+                      TW(ov->locked ? STR_CTX_LOCKED : STR_CTX_LOCK), false, ov->locked});
     tx += tw + gap;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_ONTOP, 0,
-                      G.settings.always_on_top ? L"Topo" : L"Fundo", false, G.settings.always_on_top});
+                      TW(G.settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM), false, G.settings.always_on_top});
     tx += tw + gap;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_FLIP, 0,
-                      L"Espelhar", false, ov->flip_x});
+                      TW(STR_CTX_FLIP), false, ov->flip_x});
     y += th + 15;
 
     // Slim Size Slider
     y += 14;
-    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_SCALE_SLIDER, 0, L"Tamanho", false, false});
+    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_SCALE_SLIDER, 0, TW(STR_CTX_SIZE), false, false});
     y += 22;
 
     // Slim Opacity Slider
     y += 14;
-    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_OPACITY_SLIDER, 0, L"Opacidade", false, false});
+    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_OPACITY_SLIDER, 0, TW(STR_CTX_OPACITY), false, false});
     y += 22;
 
     // Segmented Speed Control
@@ -1736,16 +1814,16 @@ static void ctx_build_layout(OverlayItem *ov) {
     y += 33 + 8;
 
     // Minimalist action rows
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_CENTER, 0, L"Centralizar", false, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_CENTER, 0, TW(STR_CTX_CENTER), false, false});
     y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_LOCAL, 0, L"Substituir local", false, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_LOCAL, 0, TW(STR_CTX_REP_LOCAL), false, false});
     y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_ONLINE, 0, L"Substituir online", false, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_ONLINE, 0, TW(STR_CTX_REP_ONLINE), false, false});
     y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_OPEN_LAUNCHER, 0, L"Abrir launcher", false, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_OPEN_LAUNCHER, 0, TW(STR_CTX_OPEN_LAUNCHER), false, false});
     y += 36;
 
-    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REMOVE, 0, L"Remover da tela", true, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REMOVE, 0, TW(STR_CTX_REMOVE), true, false});
     y += 34;
 
     m.height = y;
@@ -1903,9 +1981,7 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 RECT hdr{26, 10, W - 66, 34};
                 DrawTextW(hdc, ov->name.c_str(), -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-                HFONT fMini = CreateFontW(-10, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-                                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                          CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI Variable Text");
+                HFONT fMini = G.fMini ? G.fMini : G.fSm;
 
                 for (size_t i = 0; i < m.hits.size(); i++) {
                     const auto &ht = m.hits[i];
@@ -1929,7 +2005,7 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (ht.act == CA_SCALE_SLIDER) {
                         SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
                         RECT lr{13, ht.rc.top - 14, 140, ht.rc.top};
-                        DrawTextW(hdc, L"Tamanho", -1, &lr, DT_LEFT | DT_SINGLELINE);
+                        DrawTextW(hdc, TW(STR_CTX_SIZE).c_str(), -1, &lr, DT_LEFT | DT_SINGLELINE);
                         std::wstring v = std::to_wstring((int)std::lround(ov->scale * 100)) + L"%";
                         SetTextColor(hdc, RGB(230, 235, 245));
                         RECT vr{W - 72, ht.rc.top - 14, W - 13, ht.rc.top};
@@ -1939,7 +2015,7 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (ht.act == CA_OPACITY_SLIDER) {
                         SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
                         RECT lr{13, ht.rc.top - 14, 140, ht.rc.top};
-                        DrawTextW(hdc, L"Opacidade", -1, &lr, DT_LEFT | DT_SINGLELINE);
+                        DrawTextW(hdc, TW(STR_CTX_OPACITY).c_str(), -1, &lr, DT_LEFT | DT_SINGLELINE);
                         std::wstring v = std::to_wstring((int)std::lround(ov->opacity * 100)) + L"%";
                         SetTextColor(hdc, RGB(230, 235, 245));
                         RECT vr{W - 72, ht.rc.top - 14, W - 13, ht.rc.top};
@@ -1950,7 +2026,7 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (ht.val < 0.6) {
                             SelectObject(hdc, G.fSm); SetTextColor(hdc, RGB(158, 168, 191));
                             RECT lr{13, ht.rc.top - 17, 140, ht.rc.top - 2};
-                            DrawTextW(hdc, L"Velocidade", -1, &lr, DT_LEFT | DT_SINGLELINE);
+                            DrawTextW(hdc, TW(STR_CTX_SPEED).c_str(), -1, &lr, DT_LEFT | DT_SINGLELINE);
                         }
                         SelectObject(hdc, ht.active ? G.fBold : G.fSm);
                         SetTextColor(hdc, ht.active ? RGB(255, 140, 199) : (hov ? RGB(242, 245, 250) : RGB(184, 194, 214)));
@@ -1965,7 +2041,6 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     RECT tr{ht.rc.left + 32, ht.rc.top, ht.rc.right - 8, ht.rc.bottom};
                     DrawTextW(hdc, ht.label.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 }
-                DeleteObject(fMini);
             }
 
             BitBlt(hdcOut, 0, 0, W, H, hdc, 0, 0, SRCCOPY);
@@ -2058,6 +2133,9 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ReleaseCapture();
                 refresh_cardview();
             }
+            return 0;
+        case WM_CAPTURECHANGED:
+            m.drag_slider = -1;
             return 0;
         case WM_KILLFOCUS:
             DestroyWindow(hwnd);
@@ -2500,6 +2578,7 @@ static void start_online_fetch(OnlineSource src, const std::string &cat, bool ap
             res->source_name = "otakugifs";
             std::set<std::string> seen;
             for (int i = 0; i < 8; i++) {
+                if (G.quitting.load() || G.online_gen.load() != gen) break;
                 std::vector<uint8_t> ob;
                 if (http_get_bytes("https://api.otakugifs.xyz/gif?reaction=" + cat, ob)) {
                     std::string body(ob.begin(), ob.end());
@@ -2514,6 +2593,7 @@ static void start_online_fetch(OnlineSource src, const std::string &cat, bool ap
             res->source_name = "kawaii.red";
             std::set<std::string> seen;
             for (int i = 0; i < 8; i++) {
+                if (G.quitting.load() || G.online_gen.load() != gen) break;
                 std::vector<uint8_t> ob;
                 if (http_get_bytes("https://kawaii.red/api/gif/" + cat + "/token=anonymous", ob)) {
                     std::string body(ob.begin(), ob.end());
@@ -2578,15 +2658,15 @@ static void load_library_async() {
 }
 
 static void request_active_thumb(OverlayItem *ov) {
-    if (!ov || ov->thumb || ov->thumb_loading) return;
+    if (!ov || ov->thumb || ov->thumb_loading || ov->thumb_failed) return;
     ov->thumb_loading = true;
     std::string id = ov->id;
     std::wstring path = ov->path;
     std::thread([id, path]() {
         auto s = decode_thumb_file(path, THUMB_MAX_W, THUMB_MAX_H, 10, CLR_WELL, CLR_WELL_CHK);
         HWND tgt = G.launcher_atomic.load();
-        if (!G.quitting.load() && tgt && s) {
-            auto *p = new std::pair<std::string, ThumbStrip *>(id, s.release());
+        if (!G.quitting.load() && tgt) {
+            auto *p = new std::pair<std::string, ThumbStrip *>(id, s ? s.release() : nullptr);
             if (!PostMessageW(tgt, WM_APP_ACTIVE_THUMB, 0, (LPARAM)p)) {
                 delete p->second;
                 delete p;
@@ -2639,12 +2719,13 @@ enum HitKind {
     HK_NONE = 0,
     HK_SIDE_ADD,
     HK_TAB_ACTIVE, HK_TAB_LIBRARY, HK_TAB_ONLINE, HK_TAB_SETTINGS, HK_TAB_ABOUT,
+    HK_GITHUB,
     HK_QUIT,
     HK_ALL_PAUSE, HK_ALL_HIDE, HK_ALL_CENTER, HK_ALL_CLEAR,
     HK_ACT_SLIDER, HK_ACT_PAUSE, HK_ACT_LOCK, HK_ACT_REP, HK_ACT_CENTER, HK_ACT_DEL,
     HK_LIB_ADD, HK_LIB_DEL, HK_LIB_OPEN_DIR,
     HK_ONL_CAT, HK_ONL_ADD, HK_ONL_SAVE, HK_ONL_MORE, HK_ONL_REFRESH,
-    HK_SET_TRAY, HK_SET_MIN, HK_SET_TOP, HK_SET_LOCKNEW, HK_SET_SCROLL, HK_SET_RESTORE, HK_SET_AUTO,
+    HK_SET_LANG, HK_SET_TRAY, HK_SET_MIN, HK_SET_TOP, HK_SET_LOCKNEW, HK_SET_SCROLL, HK_SET_RESTORE, HK_SET_AUTO,
     HK_EMPTY_LOCAL, HK_EMPTY_ONLINE
 };
 
@@ -2665,13 +2746,99 @@ static void gdi_blit_strip(HDC hdc, ThumbStrip *s, int x, int y, int w, int h, i
     int dx = x + (w - s->w) / 2;
     int dy = y + (h - s->h) / 2;
     if (dy + s->h <= clip_top || dy >= clip_bot) return;
-    HDC tmp = CreateCompatibleDC(hdc);
+    HDC tmp = G.get_scratch_dc(hdc);
+    if (!tmp) return;
     HGDIOBJ old = SelectObject(tmp, bm);
     BitBlt(hdc, dx, dy, s->w, s->h, tmp, 0, 0, SRCCOPY);
     SelectObject(tmp, old);
-    DeleteDC(tmp);
     s->last_rect = {dx, dy, dx + s->w, dy + s->h};
     s->rect_valid = true;
+}
+
+// Custom crisp vector icon renderer for sidebar nav, GitHub, and About (matches Linux SVGs!)
+static void draw_ui_icon(HDC hdc, int kind, REAL cx, REAL cy, REAL sz, COLORREF col) {
+    Graphics g(hdc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    Color c(255, GetRValue(col), GetGValue(col), GetBValue(col));
+    Pen pen(c, 1.65f);
+    pen.SetStartCap(LineCapRound);
+    pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
+    SolidBrush br(c);
+    REAL s = sz * 0.5f;
+
+    switch (kind) {
+        case HK_TAB_ACTIVE: {
+            ctx_stroke_round(g, cx - s * 0.90f, cy - s * 0.72f, sz * 0.90f, sz * 0.58f, 2.5f, c, 1.65f);
+            g.DrawLine(&pen, cx - s * 0.36f, cy + s * 0.76f, cx + s * 0.36f, cy + s * 0.76f);
+            g.DrawLine(&pen, cx, cy + s * 0.44f, cx, cy + s * 0.76f);
+            PointF sp[8] = {
+                {cx, cy - s * 0.46f}, {cx + s * 0.12f, cy - s * 0.24f},
+                {cx + s * 0.32f, cy - s * 0.14f}, {cx + s * 0.12f, cy - s * 0.04f},
+                {cx, cy + s * 0.18f}, {cx - s * 0.12f, cy - s * 0.04f},
+                {cx - s * 0.32f, cy - s * 0.14f}, {cx - s * 0.12f, cy - s * 0.24f}
+            };
+            g.FillPolygon(&br, sp, 8);
+            break;
+        }
+        case HK_TAB_LIBRARY: {
+            ctx_stroke_round(g, cx - s * 0.84f, cy - s * 0.42f, sz * 0.64f, sz * 0.64f, 2.5f, c, 1.65f);
+            g.DrawLine(&pen, cx - s * 0.34f, cy - s * 0.42f, cx - s * 0.34f, cy - s * 0.66f);
+            g.DrawLine(&pen, cx - s * 0.34f, cy - s * 0.66f, cx + s * 0.80f, cy - s * 0.66f);
+            g.DrawLine(&pen, cx + s * 0.80f, cy - s * 0.66f, cx + s * 0.80f, cy + s * 0.46f);
+            g.DrawLine(&pen, cx + s * 0.80f, cy + s * 0.46f, cx + s * 0.44f, cy + s * 0.46f);
+            PointF tri[3] = { {cx - s * 0.34f, cy - s * 0.02f}, {cx + s * 0.14f, cy + s * 0.22f}, {cx - s * 0.34f, cy + s * 0.46f} };
+            g.FillPolygon(&br, tri, 3);
+            break;
+        }
+        case HK_TAB_ONLINE: {
+            g.DrawEllipse(&pen, cx - s * 0.80f, cy - s * 0.80f, sz * 0.80f, sz * 0.80f);
+            g.DrawEllipse(&pen, cx - s * 0.36f, cy - s * 0.80f, sz * 0.36f, sz * 0.80f);
+            g.DrawLine(&pen, cx - s * 0.80f, cy, cx + s * 0.80f, cy);
+            g.FillEllipse(&br, cx + s * 0.46f, cy - s * 0.84f, 4.2f, 4.2f);
+            break;
+        }
+        case HK_TAB_SETTINGS: {
+            g.DrawEllipse(&pen, cx - s * 0.32f, cy - s * 0.32f, sz * 0.32f, sz * 0.32f);
+            for (int a = 0; a < 8; a++) {
+                float rad = (float)a * (3.14159265f / 4.0f);
+                g.DrawLine(&pen,
+                           cx + cosf(rad) * s * 0.52f, cy + sinf(rad) * s * 0.52f,
+                           cx + cosf(rad) * s * 0.84f, cy + sinf(rad) * s * 0.84f);
+            }
+            g.DrawEllipse(&pen, cx - s * 0.62f, cy - s * 0.62f, sz * 0.62f, sz * 0.62f);
+            break;
+        }
+        case HK_TAB_ABOUT: {
+            PointF sp[8] = {
+                {cx, cy - s * 0.86f}, {cx + s * 0.24f, cy - s * 0.24f},
+                {cx + s * 0.86f, cy}, {cx + s * 0.24f, cy + s * 0.24f},
+                {cx, cy + s * 0.86f}, {cx - s * 0.24f, cy + s * 0.24f},
+                {cx - s * 0.86f, cy}, {cx - s * 0.24f, cy - s * 0.24f}
+            };
+            g.DrawPolygon(&pen, sp, 8);
+            g.FillEllipse(&br, cx + s * 0.50f, cy + s * 0.50f, 3.6f, 3.6f);
+            break;
+        }
+        case HK_GITHUB: {
+            // Crisp GitHub silhouette emblem
+            g.FillEllipse(&br, cx - s * 0.84f, cy - s * 0.84f, sz * 0.84f, sz * 0.84f);
+            SolidBrush cut(Color(255, 22, 26, 39));
+            g.FillEllipse(&cut, cx - s * 0.48f, cy - s * 0.34f, sz * 0.48f, sz * 0.36f);
+            PointF lEar[3] = { {cx - s * 0.40f, cy - s * 0.24f}, {cx - s * 0.38f, cy - s * 0.56f}, {cx - s * 0.14f, cy - s * 0.34f} };
+            PointF rEar[3] = { {cx + s * 0.40f, cy - s * 0.24f}, {cx + s * 0.38f, cy - s * 0.56f}, {cx + s * 0.14f, cy - s * 0.34f} };
+            g.FillPolygon(&cut, lEar, 3);
+            g.FillPolygon(&cut, rEar, 3);
+            g.FillRectangle(&cut, cx - s * 0.22f, cy + s * 0.28f, sz * 0.22f, sz * 0.30f);
+            break;
+        }
+        case HK_QUIT: {
+            g.DrawLine(&pen, cx, cy - s * 0.82f, cx, cy - s * 0.08f);
+            g.DrawArc(&pen, cx - s * 0.72f, cy - s * 0.64f, sz * 0.72f, sz * 0.72f, -45.0f, 270.0f);
+            break;
+        }
+        default: break;
+    }
 }
 
 static void draw_badge(HDC hdc, int x, int y, const std::wstring &txt, HBRUSH bg, COLORREF fg, int &out_w) {
@@ -2823,46 +2990,71 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, G.fTitle);
     SetTextColor(hdc, CLR_TEXT);
-    RECT br{76, 18, SB_W - 12, 42};
+    RECT br{76, 16, SB_W - 12, 42};
     DrawTextW(hdc, L"gifanima", -1, &br, DT_LEFT | DT_SINGLELINE);
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, L"Desktop Pets • v2.5.4", -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.6.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
-    draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  Adicionar GIF", true, HK_SIDE_ADD);
+    draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
-    const wchar_t *nav_lbl[] = { L"Na Tela", L"Biblioteca", L"Online", L"Configurações", L"Sobre" };
+    std::wstring nav_lbl[] = { TW(STR_NAV_ACTIVE), TW(STR_NAV_LIBRARY), TW(STR_NAV_ONLINE), TW(STR_NAV_SETTINGS), TW(STR_NAV_ABOUT) };
     int nav_hk[] = { HK_TAB_ACTIVE, HK_TAB_LIBRARY, HK_TAB_ONLINE, HK_TAB_SETTINGS, HK_TAB_ABOUT };
     for (int i = 0; i < 5; i++) {
-        int ny = 136 + i * 42;
-        RECT nrc{12, ny, SB_W - 12, ny + 36};
+        int ny = 136 + i * 44;
+        RECT nrc{12, ny, SB_W - 12, ny + 38};
         bool sel = (G.tab == (LauncherTab)i);
         bool hov = (G.hover_hit == (int)G.hits.size());
         if (sel || hov) {
-            gdi_round_rect(hdc, nrc.left, nrc.top, nrc.right - nrc.left, 36, 10,
+            gdi_round_rect(hdc, nrc.left, nrc.top, nrc.right - nrc.left, 38, 10,
                            sel ? G.brAccentDim : G.brPillBg, G.penNull);
             if (sel) {
-                gdi_round_rect(hdc, nrc.left + 2, nrc.top + 8, 4, 20, 2, G.brPink, G.penNull);
+                gdi_round_rect(hdc, nrc.left + 2, nrc.top + 8, 4, 22, 2, G.brPink, G.penNull);
             }
         }
+        COLORREF fg = sel ? CLR_ACCENT_HI : (hov ? CLR_TEXT : RGB(196, 204, 222));
+        draw_ui_icon(hdc, nav_hk[i], (REAL)(nrc.left + 22), (REAL)(ny + 19), 18.0f, fg);
         SetTextColor(hdc, sel ? CLR_ACCENT_HI : CLR_TEXT);
         SelectObject(hdc, sel ? G.fBold : G.fBody);
-        RECT tr{28, ny, SB_W - 56, ny + 36};
-        DrawTextW(hdc, nav_lbl[i], -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        RECT tr{50, ny, SB_W - 56, ny + 38};
+        DrawTextW(hdc, nav_lbl[i].c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
         if (i == 0) {
             int bw = 0;
-            draw_badge(hdc, SB_W - 46, ny + 9, std::to_wstring(G.overlays.size()),
+            draw_badge(hdc, SB_W - 46, ny + 10, std::to_wstring(G.overlays.size()),
                        G.overlays.empty() ? G.brBtnDark : G.brPinkDim,
                        G.overlays.empty() ? CLR_MUTED : CLR_PINK, bw);
         } else if (i == 1 && G.library_loaded) {
             int bw = 0;
-            draw_badge(hdc, SB_W - 46, ny + 9, std::to_wstring(G.library.size()), G.brBtnDark, CLR_TEXT, bw);
+            draw_badge(hdc, SB_W - 46, ny + 10, std::to_wstring(G.library.size()), G.brBtnDark, CLR_TEXT, bw);
         }
         G.hits.push_back({nrc, nav_hk[i], i, ""});
     }
 
-    draw_btn(hdc, {14, H - 50, SB_W - 14, H - 16}, L"Encerrar app", false, HK_QUIT);
+    // Footer GitHub button + Quit button with crisp vector icons
+    {
+        RECT ghrc{14, H - 92, SB_W - 14, H - 56};
+        bool ghhov = (G.hover_hit == (int)G.hits.size());
+        gdi_round_rect(hdc, ghrc.left, ghrc.top, ghrc.right - ghrc.left, 36, 10,
+                       ghhov ? G.brAccentDim : G.brBtnDark, ghhov ? G.penPink : G.penBorder);
+        draw_ui_icon(hdc, HK_GITHUB, (REAL)(ghrc.left + 24), (REAL)(ghrc.top + 18), 18.0f, ghhov ? CLR_ACCENT_HI : CLR_TEXT);
+        SelectObject(hdc, G.fBold);
+        SetTextColor(hdc, ghhov ? CLR_ACCENT_HI : CLR_TEXT);
+        RECT ght{ghrc.left + 44, ghrc.top, ghrc.right - 12, ghrc.bottom};
+        DrawTextW(hdc, TW(STR_BTN_GITHUB).c_str(), -1, &ght, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        G.hits.push_back({ghrc, HK_GITHUB, 0, ""});
+    }
+    {
+        RECT qrc{14, H - 50, SB_W - 14, H - 16};
+        bool qhov = (G.hover_hit == (int)G.hits.size());
+        if (qhov) gdi_round_rect(hdc, qrc.left, qrc.top, qrc.right - qrc.left, 34, 9, G.brPillBg, G.penBorder);
+        draw_ui_icon(hdc, HK_QUIT, (REAL)(qrc.left + 24), (REAL)(qrc.top + 17), 16.0f, qhov ? CLR_TEXT : CLR_MUTED);
+        SelectObject(hdc, G.fSm);
+        SetTextColor(hdc, qhov ? CLR_TEXT : CLR_MUTED);
+        RECT qt{qrc.left + 44, qrc.top, qrc.right - 12, qrc.bottom};
+        DrawTextW(hdc, TW(STR_BTN_QUIT).c_str(), -1, &qt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        G.hits.push_back({qrc, HK_QUIT, 0, ""});
+    }
 
     int CX = SB_W + 28;
     int CW = std::max(100, W - SB_W - 56);
@@ -2871,18 +3063,18 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     if (G.tab == TAB_ACTIVE) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT hr{CX, Y0, CX + CW - 140, Y0 + 30};
-        DrawTextW(hdc, L"GIFs na Tela", -1, &hr, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, TW(STR_ACTIVE_TITLE).c_str(), -1, &hr, DT_LEFT | DT_SINGLELINE);
         SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
         RECT sr{CX, Y0 + 31, CX + CW - 140, Y0 + 49};
-        std::wstring mode_lbl = G.settings.always_on_top ? L"Modo: Sobrepor tudo" : L"Modo: Apenas área de trabalho";
-        DrawTextW(hdc, (mode_lbl + L" • Arraste para mover • Scroll para tamanho").c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE);
-        draw_btn(hdc, {CX + CW - 122, Y0 + 6, CX + CW, Y0 + 40}, L"+ Adicionar", true, HK_SIDE_ADD);
+        std::wstring mode_lbl = TW(G.settings.always_on_top ? STR_ACTIVE_SUB_TOP : STR_ACTIVE_SUB_DESK);
+        DrawTextW(hdc, (mode_lbl + L" • " + TW(STR_ACTIVE_SUB)).c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        draw_btn(hdc, {CX + CW - 122, Y0 + 6, CX + CW, Y0 + 40}, L"+ " + TW(STR_BTN_ADD), true, HK_SIDE_ADD);
 
         int ty = Y0 + 58;
-        draw_btn(hdc, {CX, ty, CX + 114, ty + 30}, G.all_paused ? L"Retomar todos" : L"Pausar todos", false, HK_ALL_PAUSE);
-        draw_btn(hdc, {CX + 122, ty, CX + 234, ty + 30}, G.all_hidden ? L"Mostrar todos" : L"Ocultar todos", false, HK_ALL_HIDE);
-        draw_btn(hdc, {CX + 242, ty, CX + 340, ty + 30}, L"Centralizar", false, HK_ALL_CENTER);
-        draw_btn(hdc, {CX + CW - 86, ty, CX + CW, ty + 30}, L"Limpar", false, HK_ALL_CLEAR);
+        draw_btn(hdc, {CX, ty, CX + 114, ty + 30}, TW(G.all_paused ? STR_RESUME_ALL : STR_PAUSE_ALL), false, HK_ALL_PAUSE);
+        draw_btn(hdc, {CX + 122, ty, CX + 234, ty + 30}, TW(G.all_hidden ? STR_SHOW_ALL : STR_HIDE_ALL), false, HK_ALL_HIDE);
+        draw_btn(hdc, {CX + 242, ty, CX + 340, ty + 30}, TW(STR_CENTER_ALL), false, HK_ALL_CENTER);
+        draw_btn(hdc, {CX + CW - 86, ty, CX + CW, ty + 30}, TW(STR_CLEAR_ALL), false, HK_ALL_CLEAR);
 
         int top = ty + 48;
         G.content_top = top;
@@ -2893,27 +3085,28 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
             int cy = top + std::max(20, (H - top - 290) / 2);
             int mx = CX + (CW - mw) / 2;
             if (G.mascot && G.mascot->current()) {
-                HDC tmp = CreateCompatibleDC(hdc);
-                HGDIOBJ old = SelectObject(tmp, G.mascot->current());
-                BLENDFUNCTION bf{};
-                bf.BlendOp = AC_SRC_OVER;
-                bf.SourceConstantAlpha = 255;
-                bf.AlphaFormat = AC_SRC_ALPHA;
-                AlphaBlend(hdc, mx, cy, mw, mh, tmp, 0, 0, mw, mh, bf);
-                SelectObject(tmp, old);
-                DeleteDC(tmp);
-                G.mascot->last_rect = {mx, cy, mx + mw, cy + mh};
-                G.mascot->rect_valid = true;
+                HDC tmp = G.get_scratch_dc(hdc);
+                if (tmp) {
+                    HGDIOBJ old = SelectObject(tmp, G.mascot->current());
+                    BLENDFUNCTION bf{};
+                    bf.BlendOp = AC_SRC_OVER;
+                    bf.SourceConstantAlpha = 255;
+                    bf.AlphaFormat = AC_SRC_ALPHA;
+                    AlphaBlend(hdc, mx, cy, mw, mh, tmp, 0, 0, mw, mh, bf);
+                    SelectObject(tmp, old);
+                    G.mascot->last_rect = {mx, cy, mx + mw, cy + mh};
+                    G.mascot->rect_valid = true;
+                }
             }
             int text_y = cy + mh + 12;
             SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
             RECT et{CX, text_y, CX + CW, text_y + 28};
-            DrawTextW(hdc, L"Sua tela está vazia", -1, &et, DT_CENTER | DT_SINGLELINE);
+            DrawTextW(hdc, TW(STR_EMPTY_TITLE).c_str(), -1, &et, DT_CENTER | DT_SINGLELINE);
             SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
             RECT ed{CX, text_y + 30, CX + CW, text_y + 52};
-            DrawTextW(hdc, L"Adicione um GIF animado local ou explore as 6 fontes online de anime e chibi.", -1, &ed, DT_CENTER | DT_SINGLELINE);
-            draw_btn(hdc, {CX + CW / 2 - 178, text_y + 66, CX + CW / 2 - 8, text_y + 104}, L"Escolher arquivo local", true, HK_EMPTY_LOCAL);
-            draw_btn(hdc, {CX + CW / 2 + 8, text_y + 66, CX + CW / 2 + 178, text_y + 104}, L"Explorar online", false, HK_EMPTY_ONLINE);
+            DrawTextW(hdc, TW(STR_EMPTY_DESC).c_str(), -1, &ed, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_btn(hdc, {CX + CW / 2 - 178, text_y + 66, CX + CW / 2 - 8, text_y + 104}, TW(STR_EMPTY_LOCAL), true, HK_EMPTY_LOCAL);
+            draw_btn(hdc, {CX + CW / 2 + 8, text_y + 66, CX + CW / 2 + 178, text_y + 104}, TW(STR_EMPTY_ONLINE), false, HK_EMPTY_ONLINE);
             G.content_h = H;
         } else {
             int cols = std::max(1, CW / 244);
@@ -2925,7 +3118,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 int x = CX + col * (card_w + 14);
                 int y = top + row * (card_h + 14) - G.scroll_y;
                 if (y + card_h < top || y > H) continue;
-                if (!ov->thumb && !ov->thumb_loading) request_active_thumb(ov.get());
+                if (!ov->thumb && !ov->thumb_loading && !ov->thumb_failed) request_active_thumb(ov.get());
 
                 gdi_round_rect(hdc, x, y, card_w, card_h, 14, G.brCard, G.penBorder);
                 gdi_blit_strip(hdc, ov->thumb.get(), x + 10, y + 10, card_w - 20, 124, top, H);
@@ -2937,8 +3130,8 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 int bx = x + 12, bw = 0;
                 draw_badge(hdc, bx, y + 166, std::to_wstring((int)std::lround(ov->scale * 100)) + L"%", G.brAccentDim, CLR_ACCENT_HI, bw);
                 bx += bw + 5;
-                if (ov->paused) { draw_badge(hdc, bx, y + 166, L"PAUSADO", G.brWarnDim, CLR_WARN, bw); bx += bw + 5; }
-                if (ov->locked) { draw_badge(hdc, bx, y + 166, L"TRAVADO", G.brWarnDim, CLR_WARN, bw); }
+                if (ov->paused) { draw_badge(hdc, bx, y + 166, TW(STR_BADGE_PAUSED), G.brWarnDim, CLR_WARN, bw); bx += bw + 5; }
+                if (ov->locked) { draw_badge(hdc, bx, y + 166, TW(STR_BADGE_LOCKED), G.brWarnDim, CLR_WARN, bw); }
 
                 int slx = x + 12, slw = card_w - 24, sly = y + 202;
                 RECT slrc{slx, sly - 10, slx + slw, sly + 10};
@@ -2954,10 +3147,10 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
 
                 int abw = (card_w - 24 - 16) / 5;
                 int aby = y + 224;
-                draw_btn(hdc, {x + 12 + 0 * (abw + 4), aby, x + 12 + 0 * (abw + 4) + abw, aby + 28}, ov->paused ? L"Play" : L"Pausa", false, HK_ACT_PAUSE, (int)i);
-                draw_btn(hdc, {x + 12 + 1 * (abw + 4), aby, x + 12 + 1 * (abw + 4) + abw, aby + 28}, ov->locked ? L"Destr" : L"Travar", false, HK_ACT_LOCK, (int)i);
-                draw_btn(hdc, {x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28}, L"Trocar", false, HK_ACT_REP, (int)i);
-                draw_btn(hdc, {x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28}, L"Centro", false, HK_ACT_CENTER, (int)i);
+                draw_btn(hdc, {x + 12 + 0 * (abw + 4), aby, x + 12 + 0 * (abw + 4) + abw, aby + 28}, TW(ov->paused ? STR_ACT_PLAY : STR_ACT_PAUSE), false, HK_ACT_PAUSE, (int)i);
+                draw_btn(hdc, {x + 12 + 1 * (abw + 4), aby, x + 12 + 1 * (abw + 4) + abw, aby + 28}, TW(ov->locked ? STR_ACT_UNLOCK : STR_ACT_LOCK), false, HK_ACT_LOCK, (int)i);
+                draw_btn(hdc, {x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28}, TW(STR_ACT_REPLACE), false, HK_ACT_REP, (int)i);
+                draw_btn(hdc, {x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28}, TW(STR_ACT_CENTER), false, HK_ACT_CENTER, (int)i);
                 draw_btn(hdc, {x + 12 + 4 * (abw + 4), aby, x + 12 + 4 * (abw + 4) + abw, aby + 28}, L"X", false, HK_ACT_DEL, (int)i);
             }
             int rows = ((int)G.overlays.size() + cols - 1) / cols;
@@ -2966,24 +3159,24 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     } else if (G.tab == TAB_LIBRARY) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT hr{CX, Y0, CX + CW - 200, Y0 + 30};
-        DrawTextW(hdc, L"Biblioteca Local", -1, &hr, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, TW(STR_LIB_TITLE).c_str(), -1, &hr, DT_LEFT | DT_SINGLELINE);
         SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
         RECT sr{CX, Y0 + 31, CX + CW - 200, Y0 + 49};
-        DrawTextW(hdc, L"Seus GIFs animados salvos para acesso rápido", -1, &sr, DT_LEFT | DT_SINGLELINE);
-        draw_btn(hdc, {CX + CW - 220, Y0 + 6, CX + CW - 118, Y0 + 40}, L"Abrir pasta", false, HK_LIB_OPEN_DIR);
-        draw_btn(hdc, {CX + CW - 110, Y0 + 6, CX + CW, Y0 + 40}, L"+ Importar", true, HK_SIDE_ADD);
+        DrawTextW(hdc, TW(STR_LIB_SUB).c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        draw_btn(hdc, {CX + CW - 220, Y0 + 6, CX + CW - 118, Y0 + 40}, TW(STR_LIB_OPEN_DIR), false, HK_LIB_OPEN_DIR);
+        draw_btn(hdc, {CX + CW - 110, Y0 + 6, CX + CW, Y0 + 40}, L"+ " + TW(STR_BTN_ADD), true, HK_SIDE_ADD);
 
         int top = Y0 + 66;
         G.content_top = top;
         if (G.library_loading) {
             SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
             RECT er{CX, top + 80, CX + CW, top + 120};
-            DrawTextW(hdc, L"Carregando biblioteca...", -1, &er, DT_CENTER | DT_SINGLELINE);
+            DrawTextW(hdc, TW(STR_LIB_LOADING).c_str(), -1, &er, DT_CENTER | DT_SINGLELINE);
             G.content_h = H;
         } else if (G.library.empty()) {
             SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
             RECT er{CX, top + 80, CX + CW, top + 120};
-            DrawTextW(hdc, L"Nenhum GIF salvo ainda. Importe arquivos .gif ou baixe da aba Online.", -1, &er, DT_CENTER | DT_SINGLELINE);
+            DrawTextW(hdc, TW(STR_LIB_EMPTY_DESC).c_str(), -1, &er, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             G.content_h = H;
         } else {
             int cols = std::max(1, CW / 224);
@@ -3000,7 +3193,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 SelectObject(hdc, G.fBold); SetTextColor(hdc, CLR_TEXT);
                 RECT tr{x + 12, y + 142, x + card_w - 12, y + 162};
                 DrawTextW(hdc, li->name.c_str(), -1, &tr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-                draw_btn(hdc, {x + 12, y + 176, x + card_w - 50, y + 208}, L"Adicionar", true, HK_LIB_ADD, (int)i);
+                draw_btn(hdc, {x + 12, y + 176, x + card_w - 50, y + 208}, TW(STR_BTN_ADD), true, HK_LIB_ADD, (int)i);
                 draw_btn(hdc, {x + card_w - 44, y + 176, x + card_w - 12, y + 208}, L"X", false, HK_LIB_DEL, (int)i);
             }
             int rows = ((int)G.library.size() + cols - 1) / cols;
@@ -3009,10 +3202,10 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     } else if (G.tab == TAB_ONLINE) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT hr{CX, Y0, CX + CW - 290, Y0 + 30};
-        DrawTextW(hdc, L"Repositório Online", -1, &hr, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, TW(STR_ONL_TITLE).c_str(), -1, &hr, DT_LEFT | DT_SINGLELINE);
         SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
         RECT sr{CX, Y0 + 31, CX + CW - 290, Y0 + 49};
-        DrawTextW(hdc, L"6 fontes • Chibi transparente, dança, comédia, ação, personagens e waifus", -1, &sr, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(hdc, TW(STR_ONL_SUB).c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
         draw_btn(hdc, {CX + CW - 38, Y0 + 8, CX + CW, Y0 + 38}, L"↻", false, HK_ONL_REFRESH);
 
         int py = Y0 + 58;
@@ -3045,12 +3238,12 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         if (G.online_loading) {
             SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
             RECT lr{CX, top + 60, CX + CW, top + 90};
-            DrawTextW(hdc, L"Buscando GIFs animados online...", -1, &lr, DT_CENTER | DT_SINGLELINE);
+            DrawTextW(hdc, TW(STR_ONL_LOADING).c_str(), -1, &lr, DT_CENTER | DT_SINGLELINE);
             G.content_h = H;
         } else if (G.online.empty()) {
             SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
             RECT lr{CX, top + 60, CX + CW, top + 90};
-            DrawTextW(hdc, L"Nenhum GIF encontrado. Tente outro nome/categoria ou clique em ↻.", -1, &lr, DT_CENTER | DT_SINGLELINE);
+            DrawTextW(hdc, TW(STR_ONL_EMPTY).c_str(), -1, &lr, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
             G.content_h = H;
         } else {
             int cols = std::max(1, CW / 224);
@@ -3073,51 +3266,75 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 if (!it->preview) {
                     SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
                     RECT lr{x + 10, y + 10, x + card_w - 10, y + 134};
-                    DrawTextW(hdc, it->failed ? L"Indisponível" : L"Carregando...", -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    DrawTextW(hdc, TW(it->failed ? STR_ONL_UNAVAIL : STR_ONL_CARD_LOADING).c_str(), -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 SelectObject(hdc, G.fBold); SetTextColor(hdc, CLR_TEXT);
                 RECT tr{x + 12, y + 142, x + card_w - 12, y + 162};
                 DrawTextW(hdc, utf8_to_wide(it->title).c_str(), -1, &tr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-                std::wstring btnLbl = G.replace_target_id.empty() ? L"Adicionar" : L"Substituir";
-                draw_btn(hdc, {x + 12, y + 176, x + card_w - 64, y + 208}, btnLbl, true, HK_ONL_ADD, (int)i);
-                draw_btn(hdc, {x + card_w - 58, y + 176, x + card_w - 12, y + 208}, L"Salvar", false, HK_ONL_SAVE, (int)i);
+                std::wstring btnLbl = TW(G.replace_target_id.empty() ? STR_ONL_ADD : STR_ONL_REPLACE);
+                draw_btn(hdc, {x + 12, y + 176, x + card_w - 58, y + 208}, btnLbl, true, HK_ONL_ADD, (int)i);
+                draw_btn(hdc, {x + card_w - 52, y + 176, x + card_w - 12, y + 208}, L"★", false, HK_ONL_SAVE, (int)i);
             }
             int rows = ((int)G.online.size() + cols - 1) / cols;
             int my = top + rows * (card_h + 14) - G.scroll_y;
             if (G.online_src != SRC_CHIBI) {
-                draw_btn(hdc, {CX + CW / 2 - 90, my, CX + CW / 2 + 90, my + 34}, L"Carregar mais GIFs", false, HK_ONL_MORE);
+                draw_btn(hdc, {CX + CW / 2 - 90, my, CX + CW / 2 + 90, my + 34}, TW(STR_ONL_LOAD_MORE), false, HK_ONL_MORE);
             }
             G.content_h = top + rows * (card_h + 14) + 56;
         }
     } else if (G.tab == TAB_SETTINGS) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
-        RECT hr{CX, Y0, CX + CW, Y0 + 30};
-        DrawTextW(hdc, L"Configurações", -1, &hr, DT_LEFT | DT_SINGLELINE);
+        RECT hr{CX, Y0 - G.scroll_y, CX + CW, Y0 + 30 - G.scroll_y};
+        DrawTextW(hdc, TW(STR_NAV_SETTINGS).c_str(), -1, &hr, DT_LEFT | DT_SINGLELINE);
         SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
-        RECT sr{CX, Y0 + 31, CX + CW, Y0 + 49};
-        DrawTextW(hdc, L"As preferências são salvas automaticamente em %APPDATA%\\gifanima\\config.json", -1, &sr, DT_LEFT | DT_SINGLELINE);
+        RECT sr{CX, Y0 + 31 - G.scroll_y, CX + CW, Y0 + 49 - G.scroll_y};
+        DrawTextW(hdc, TW(STR_SET_SUB_WIN).c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE);
 
-        int y = Y0 + 66;
-        draw_toggle_row(hdc, CX, y, CW, L"Executar na bandeja do sistema", L"Ao fechar o launcher, o app continua ativo na área de notificação", G.settings.tray_enabled, HK_SET_TRAY); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Iniciar minimizado na bandeja", L"Mostra apenas os GIFs ao abrir o gifanima", G.settings.start_minimized, HK_SET_MIN); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Sobrepor todas as janelas", L"Ligado: por cima de tudo (seguro no Win+D) • Desligado: apenas na área de trabalho", G.settings.always_on_top, HK_SET_TOP); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Travar novos GIFs automaticamente", L"Evita mover GIFs recém-adicionados por acidente", G.settings.lock_new_gifs, HK_SET_LOCKNEW); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Redimensionar com scroll do mouse", L"Role a rodinha do mouse sobre um GIF destravado", G.settings.scroll_resize, HK_SET_SCROLL); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Restaurar sessão anterior", L"Reabre seus GIFs nas mesmas posições ao iniciar", G.settings.restore_session, HK_SET_RESTORE); y += 68;
-        draw_toggle_row(hdc, CX, y, CW, L"Iniciar com o Windows", L"Adiciona gifanima.exe em HKCU\\...\\Run", G.settings.autostart, HK_SET_AUTO);
-        G.content_h = y + 80;
+        int y = Y0 + 66 - G.scroll_y;
+        // Language Selector Row (opens native popup with all 10 languages!)
+        {
+            RECT lrc{CX, y, CX + CW, y + 60};
+            bool hov = (G.hover_hit == (int)G.hits.size());
+            gdi_round_rect(hdc, lrc.left, lrc.top, CW, 60, 12, hov ? G.brCardHov : G.brCard, hov ? G.penPink : G.penBorder);
+            SetBkMode(hdc, TRANSPARENT);
+            SelectObject(hdc, G.fBold); SetTextColor(hdc, CLR_TEXT);
+            RECT tr{CX + 16, y + 11, CX + CW - 180, y + 31};
+            DrawTextW(hdc, TW(STR_SET_LANG).c_str(), -1, &tr, DT_LEFT | DT_SINGLELINE);
+            SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
+            RECT dr{CX + 16, y + 32, CX + CW - 180, y + 51};
+            DrawTextW(hdc, TW(STR_SET_LANG_SUB).c_str(), -1, &dr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            gdi_round_rect(hdc, CX + CW - 170, y + 14, 154, 32, 9, G.brAccentDim, G.penPink);
+            SelectObject(hdc, G.fBold); SetTextColor(hdc, CLR_ACCENT_HI);
+            RECT vr{CX + CW - 166, y + 14, CX + CW - 20, y + 46};
+            DrawTextW(hdc, (utf8_to_wide(g_lang_names[G.settings.lang]) + L"  ▾").c_str(), -1, &vr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            G.hits.push_back({lrc, HK_SET_LANG, 0, ""});
+            y += 68;
+        }
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_TRAY), TW(STR_SET_TRAY_SUB), G.settings.tray_enabled, HK_SET_TRAY); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_MIN), TW(STR_SET_MIN_SUB), G.settings.start_minimized, HK_SET_MIN); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_ONTOP), TW(STR_SET_ONTOP_SUB_WIN), G.settings.always_on_top, HK_SET_TOP); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_LOCKNEW), TW(STR_SET_LOCKNEW_SUB), G.settings.lock_new_gifs, HK_SET_LOCKNEW); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_SCROLL), TW(STR_SET_SCROLL_SUB), G.settings.scroll_resize, HK_SET_SCROLL); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_RESTORE), TW(STR_SET_RESTORE_SUB), G.settings.restore_session, HK_SET_RESTORE); y += 68;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_WIN), TW(STR_SET_AUTO_WIN_SUB), G.settings.autostart, HK_SET_AUTO);
+        G.content_h = y + G.scroll_y + 90;
     } else if (G.tab == TAB_ABOUT) {
-        int cy = std::max(70, (H - 250) / 2);
+        int cy = std::max(56, (H - 310) / 2);
         DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
-        RECT t{CX, cy + 144, CX + CW, cy + 174};
-        DrawTextW(hdc, L"gifanima 2.5.4 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        RECT t{CX, cy + 144, CX + CW, cy + 176};
+        DrawTextW(hdc, L"gifanima 2.6.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
-        RECT d{CX + 40, cy + 180, CX + CW - 40, cy + 260};
-        DrawTextW(hdc, L"GIFs animados transparentes no desktop ou acima de todas as janelas.\n"
-                       L"Executável nativo ultra-leve Win32 + GDI + WinHTTP (zero DLLs extras).\n\n"
-                       L"6 Fontes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red e LofiBot.",
-                  -1, &d, DT_CENTER | DT_WORDBREAK);
+        RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
+        DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
+        RECT ghrc{CX + CW / 2 - 128, cy + 278, CX + CW / 2 + 128, cy + 318};
+        bool hov = (G.hover_hit == (int)G.hits.size());
+        gdi_round_rect(hdc, ghrc.left, ghrc.top, 256, 40, 20, hov ? G.brAccentHi : G.brAccent, G.penNull);
+        draw_ui_icon(hdc, HK_GITHUB, (REAL)(ghrc.left + 28), (REAL)(ghrc.top + 20), 18.0f, CLR_TEXT_DARK);
+        SelectObject(hdc, G.fBold); SetTextColor(hdc, CLR_TEXT_DARK);
+        RECT ght{ghrc.left + 42, ghrc.top, ghrc.right - 14, ghrc.bottom};
+        DrawTextW(hdc, TW(STR_ABOUT_OPEN_GITHUB).c_str(), -1, &ght, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        G.hits.push_back({ghrc, HK_GITHUB, 0, ""});
         G.content_h = H;
     }
 
@@ -3148,11 +3365,11 @@ static void blit_strip_update(HWND hwnd, ThumbStrip *s) {
     if (!bm) return;
     RECT rc; GetClientRect(hwnd, &rc);
     if (s->last_rect.bottom <= G.content_top || s->last_rect.top >= rc.bottom) return;
-    HDC tmp = CreateCompatibleDC(G.back_dc);
+    HDC tmp = G.get_scratch_dc(G.back_dc);
+    if (!tmp) return;
     HGDIOBJ old = SelectObject(tmp, bm);
     BitBlt(G.back_dc, s->last_rect.left, s->last_rect.top, s->w, s->h, tmp, 0, 0, SRCCOPY);
     SelectObject(tmp, old);
-    DeleteDC(tmp);
     InvalidateRect(hwnd, &s->last_rect, FALSE);
 }
 
@@ -3242,6 +3459,7 @@ static void handle_hit_click(const App::Hit &h) {
         case HK_TAB_ONLINE:   switch_tab(TAB_ONLINE); break;
         case HK_TAB_SETTINGS: switch_tab(TAB_SETTINGS); break;
         case HK_TAB_ABOUT:    switch_tab(TAB_ABOUT); break;
+        case HK_GITHUB:       open_github_url(); break;
         case HK_QUIT:
             G.quitting = true;
             G.launcher_atomic = nullptr;
@@ -3302,14 +3520,17 @@ static void handle_hit_click(const App::Hit &h) {
         case HK_LIB_ADD:
             if (h.index < (int)G.library.size()) {
                 auto *ov = add_overlay(G.library[h.index]->path, G.library[h.index]->name, "local");
-                if (ov) { create_overlay_window(ov); schedule_save(); show_toast(L"GIF adicionado à tela"); refresh_cardview(); }
+                if (ov) { create_overlay_window(ov); schedule_save(); show_toast(TW(STR_TOAST_ADDED)); refresh_cardview(); }
             }
             break;
         case HK_LIB_DEL:
             if (h.index < (int)G.library.size()) {
-                DeleteFileW(G.library[h.index]->path.c_str());
-                G.library.erase(G.library.begin() + h.index);
-                show_toast(L"Removido da biblioteca");
+                if (DeleteFileW(G.library[h.index]->path.c_str())) {
+                    G.library.erase(G.library.begin() + h.index);
+                    show_toast(TW(STR_TOAST_REMOVED_LIB));
+                } else {
+                    show_toast(TW(STR_TOAST_DEL_FAIL));
+                }
                 refresh_cardview();
             }
             break;
@@ -3328,13 +3549,13 @@ static void handle_hit_click(const App::Hit &h) {
                 auto *it = G.online[h.index].get();
                 std::string dl_key = it->url + (h.kind == HK_ONL_ADD ? "|add" : "|save");
                 if (!G.dl_inflight.insert(dl_key).second) {
-                    show_toast(L"Download já em andamento...");
+                    show_toast(TW(STR_TOAST_DL_INFLIGHT));
                     break;
                 }
                 std::wstring cpath = it->cache_path;
                 std::string url = it->url, title = it->title, sname = it->source_name;
                 bool add_to_screen = (h.kind == HK_ONL_ADD);
-                show_toast(add_to_screen ? L"Baixando GIF..." : L"Salvando na Biblioteca...");
+                show_toast(TW(add_to_screen ? STR_TOAST_DOWNLOADING : STR_TOAST_SAVING));
                 std::thread([dl_key, cpath, url, title, sname, add_to_screen]() {
                     bool ok = file_exists_w(cpath);
                     if (!ok) {
@@ -3352,11 +3573,29 @@ static void handle_hit_click(const App::Hit &h) {
                 }).detach();
             }
             break;
+        case HK_SET_LANG: {
+            POINT pt; GetCursorPos(&pt);
+            HMENU lm = CreatePopupMenu();
+            for (int i = 0; i < LANG_COUNT; i++) {
+                UINT fl = MF_STRING | ((int)G.settings.lang == i ? MF_CHECKED : 0);
+                AppendMenuW(lm, fl, 500 + i, utf8_to_wide(g_lang_names[i]).c_str());
+            }
+            SetForegroundWindow(G.launcher);
+            UINT sel = TrackPopupMenu(lm, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, G.launcher, nullptr);
+            DestroyMenu(lm);
+            if (sel >= 500 && sel < 500 + LANG_COUNT) {
+                G.settings.lang = (AppLang)(sel - 500);
+                save_config();
+                show_toast(TW(STR_TOAST_LANG_CHANGED));
+                refresh_cardview();
+            }
+            break;
+        }
         case HK_SET_TRAY:
             G.settings.tray_enabled = !G.settings.tray_enabled;
             update_tray(G.settings.tray_enabled);
             save_config();
-            show_toast(G.settings.tray_enabled ? L"Bandeja ativada" : L"Bandeja desativada");
+            show_toast(TW(G.settings.tray_enabled ? STR_TOAST_TRAY_ON : STR_TOAST_TRAY_OFF));
             refresh_cardview();
             break;
         case HK_SET_MIN:     G.settings.start_minimized = !G.settings.start_minimized; save_config(); refresh_cardview(); break;
@@ -3365,7 +3604,7 @@ static void handle_hit_click(const App::Hit &h) {
             G.desktop_is_fg = is_desktop_window(GetForegroundWindow());
             apply_all_overlay_layers();
             save_config();
-            show_toast(G.settings.always_on_top ? L"Modo: Sobrepor todas as janelas" : L"Modo: Apenas na área de trabalho");
+            show_toast(TW(G.settings.always_on_top ? STR_TOAST_MODE_TOP : STR_TOAST_MODE_DESK));
             refresh_cardview();
             break;
         case HK_SET_LOCKNEW: G.settings.lock_new_gifs = !G.settings.lock_new_gifs; save_config(); refresh_cardview(); break;
@@ -3552,6 +3791,9 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 ReleaseCapture();
             }
             return 0;
+        case WM_CAPTURECHANGED:
+            G.dragging_card_slider = -1;
+            return 0;
         case WM_MOUSEWHEEL: {
             short delta = GET_WHEEL_DELTA_WPARAM(wp);
             RECT rc; GetClientRect(hwnd, &rc);
@@ -3601,8 +3843,11 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             } else if (wp == TIMER_ANIM_GRID && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 DWORD now = GetTickCount();
                 bool active_wnd = (GetForegroundWindow() == hwnd);
-                if (active_wnd) G.orb_t += 0.12;
-                bool dirty = active_wnd;
+                bool dirty = false;
+                if (active_wnd && (++G.orb_tick_div & 1) == 0) {
+                    G.orb_t += 0.16;
+                    dirty = true;
+                }
                 if (G.tab == TAB_ACTIVE) {
                     if (G.overlays.empty() && G.mascot) dirty |= G.mascot->step(now);
                     else for (auto &ov : G.overlays) if (ov->thumb) dirty |= ov->thumb->step(now);
@@ -3618,7 +3863,10 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             auto *res = reinterpret_cast<OnlineResult *>(lp);
             if (res && res->gen == G.online_gen.load()) {
                 G.online_loading = false;
+                std::set<std::string> existing;
+                for (const auto &ex : G.online) existing.insert(ex->url);
                 for (auto &p : res->items) {
+                    if (!existing.insert(p.second).second) continue;
                     auto it = std::make_unique<OnlineItem>();
                     it->uid = G.seq++;
                     it->title = p.first;
@@ -3689,7 +3937,8 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (p) {
                 OverlayItem *ov = find_overlay(p->first);
                 if (ov && G.tab == TAB_ACTIVE && IsWindowVisible(hwnd)) {
-                    ov->thumb.reset(p->second);
+                    if (p->second) ov->thumb.reset(p->second);
+                    else ov->thumb_failed = true;
                     ov->thumb_loading = false;
                     refresh_cardview();
                 } else {
@@ -3707,11 +3956,11 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 delete dl;
                 G.dl_inflight.erase(dl_key);
                 if (!ok) {
-                    show_toast(L"Erro ao baixar GIF animado");
+                    show_toast(TW(STR_TOAST_DL_ERR));
                 } else {
                     std::wstring lib_p;
                     if (!copy_to_library(cpath, utf8_to_wide(title) + L".gif", lib_p)) {
-                        show_toast(L"Apenas GIFs animados válidos são aceitos");
+                        show_toast(TW(STR_TOAST_STATIC_IGNORED));
                     } else {
                         G.library_loaded = false;
                         if (add_screen) {
@@ -3725,12 +3974,12 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                                     create_overlay_window(ov);
                                     if (G.tab == TAB_ACTIVE && IsWindowVisible(hwnd)) request_active_thumb(ov);
                                     schedule_save();
-                                    show_toast(L"GIF adicionado à tela");
+                                    show_toast(TW(STR_TOAST_ADDED));
                                     refresh_cardview();
                                 }
                             }
                         } else {
-                            show_toast(L"Salvo na Biblioteca Local");
+                            show_toast(TW(STR_TOAST_SAVED_LIB));
                         }
                     }
                 }
@@ -3744,14 +3993,14 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             } else if (lp == WM_RBUTTONUP) {
                 POINT pt; GetCursorPos(&pt);
                 HMENU m = CreatePopupMenu();
-                AppendMenuW(m, MF_STRING, MT_OPEN, L"Abrir gifanima");
+                AppendMenuW(m, MF_STRING, MT_OPEN, TW(STR_TRAY_OPEN).c_str());
                 AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(m, MF_STRING | (G.settings.always_on_top ? MF_CHECKED : 0), MT_ON_TOP, L"Sobrepor todas as janelas");
-                AppendMenuW(m, MF_STRING, MT_PAUSE_ALL, G.all_paused ? L"Retomar todos" : L"Pausar todos");
-                AppendMenuW(m, MF_STRING, MT_HIDE_ALL, G.all_hidden ? L"Mostrar todos" : L"Ocultar todos");
-                AppendMenuW(m, MF_STRING, MT_CENTER_ALL, L"Centralizar todos");
+                AppendMenuW(m, MF_STRING | (G.settings.always_on_top ? MF_CHECKED : 0), MT_ON_TOP, TW(STR_TRAY_ONTOP).c_str());
+                AppendMenuW(m, MF_STRING, MT_PAUSE_ALL, TW(G.all_paused ? STR_TRAY_RESUME_ALL : STR_TRAY_PAUSE_ALL).c_str());
+                AppendMenuW(m, MF_STRING, MT_HIDE_ALL, TW(G.all_hidden ? STR_TRAY_SHOW_ALL : STR_TRAY_HIDE_ALL).c_str());
+                AppendMenuW(m, MF_STRING, MT_CENTER_ALL, TW(STR_TRAY_CENTER_ALL).c_str());
                 AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(m, MF_STRING, MT_QUIT, L"Sair");
+                AppendMenuW(m, MF_STRING, MT_QUIT, TW(STR_TRAY_QUIT).c_str());
                 SetForegroundWindow(hwnd);
                 UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
                 DestroyMenu(m);
@@ -3817,17 +4066,22 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     G.hIconSm   = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, 0);
     G.hIconTray = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, 0);
 
-    // Prefer Windows 11 crisp modern font, clean fallback to Segoe UI on Windows 10
+    // Load embedded striking OFL display & UI fonts (Bricolage Grotesque + Plus Jakarta Sans)
+    load_embedded_font(hInst, IDR_FONT_DISPLAY);
+    load_embedded_font(hInst, IDR_FONT_UI_REG);
+    load_embedded_font(hInst, IDR_FONT_UI_SEMI);
+
     auto make_font = [](int h, int w, const wchar_t *primary, const wchar_t *fallback) -> HFONT {
         HFONT f = CreateFontW(h, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, primary);
         if (!f) f = CreateFontW(h, 0, 0, 0, w, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, fallback);
         return f;
     };
-    G.fTitle = make_font(-23, FW_BOLD,     L"Segoe UI Variable Display", L"Segoe UI");
-    G.fSub   = make_font(-14, FW_SEMIBOLD, L"Segoe UI Variable Text",    L"Segoe UI");
-    G.fBody  = make_font(-13, FW_NORMAL,   L"Segoe UI Variable Text",    L"Segoe UI");
-    G.fBold  = make_font(-13, FW_SEMIBOLD, L"Segoe UI Variable Text",    L"Segoe UI");
-    G.fSm    = make_font(-11, FW_MEDIUM,   L"Segoe UI Variable Small",   L"Segoe UI");
+    G.fTitle = make_font(-25, FW_BOLD,     L"Bricolage Grotesque", L"Segoe UI");
+    G.fSub   = make_font(-14, FW_SEMIBOLD, L"Plus Jakarta Sans",   L"Segoe UI");
+    G.fBody  = make_font(-13, FW_NORMAL,   L"Plus Jakarta Sans",   L"Segoe UI");
+    G.fBold  = make_font(-13, FW_SEMIBOLD, L"Plus Jakarta Sans",   L"Segoe UI");
+    G.fSm    = make_font(-11, FW_MEDIUM,   L"Plus Jakarta Sans",   L"Segoe UI");
+    G.fMini  = make_font(-10, FW_MEDIUM,   L"Plus Jakarta Sans",   L"Segoe UI");
 
     WNDCLASSEXW wco{};
     wco.cbSize = sizeof(wco);
@@ -3906,6 +4160,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     if (G.fg_hook) { UnhookWinEvent(G.fg_hook); G.fg_hook = nullptr; }
     save_config();
     stop_preview_workers();
+    close_http_session();
     G.launcher_atomic = nullptr;
     update_tray(false);
     release_inactive_tab_previews((LauncherTab)-1);
@@ -3918,6 +4173,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     if (G.fBody)  DeleteObject(G.fBody);
     if (G.fBold)  DeleteObject(G.fBold);
     if (G.fSm)    DeleteObject(G.fSm);
+    if (G.fMini)  DeleteObject(G.fMini);
+    for (HANDLE fh : G.loaded_fonts) RemoveFontMemResourceEx(fh);
+    G.loaded_fonts.clear();
     GdiplusShutdown(G.gdiToken);
     CoUninitialize();
     if (hMutex) CloseHandle(hMutex);
