@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.9.1-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.1" />
+    <img src="https://img.shields.io/badge/v2.9.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.2" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,11 +58,12 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.9.1
+## Novidades da v2.9.2
 
-- **Modo Área de trabalho / Sobrepor tudo instantâneo e estável:** alterna via `zwlr_layer_surface_v1.set_layer()` sem destruir/recriar a superfície no KWin 6, com throttle real de 16 ms (60 FPS) nas animações de spawn/despawn/flip (elimina o timeout no `RELOAD_SETTINGS` e o pico de CPU).
-- **Card de GIFs ativos simplificado (Linux e Windows):** barra abaixo do GIF reduzida para os **5 essenciais** — *Pausar*, *Travar*, *Sobrepor tudo / Área de trabalho* (ícones SVG dedicados), *Baixar* e *Remover*.
-- **Troca de idioma sem flicker (Linux):** `launcher_rebuild_ui()` reutiliza o mesmo `GtkOverlay` + `orb_area` animado e desliga temporariamente as transições do `AdwViewStack` durante a reconstrução.
+- **Sincronização atômica `launcher ↔ daemon` (`SET_OPT`):** o daemon agora é escritor único de `config.json` ao alterar opções, evitando que o launcher sobrescreva coordenadas `x, y` recém-arrastadas; drag, `CENTER` e redimensionamento de monitor gravam imediatamente.
+- **KDE Plasma / KWin 6:** suporte real a `org.kde.KWin.showingDesktop` (`Meta+D`) via `sd-bus` no Modo Ocioso e reparo seguro de `LAYER_BOTTOM`; limpeza de drag/popup aberto ao alternar *Sobrepor tudo / Área de trabalho*.
+- **Windows:** `WM_APP_FOREGROUND` e `TIMER_ZORDER` agora ignoram janelas próprias (`CtxMenu` / launcher) para não derrubar GIFs do desktop; suporte a múltiplos monitores via `SM_XVIRTUALSCREEN`/`SM_CXVIRTUALSCREEN` e gravação imediata ao soltar o drag.
+- **Feedback visual claro:** toast explícito e badge *Área de trabalho* nos cards quando os GIFs estão atrás das janelas abertas.
 
 ## Como compilar
 

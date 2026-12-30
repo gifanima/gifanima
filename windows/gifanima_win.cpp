@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.9.1";
-static const wchar_t *APP_VERSION_W = L"2.9.1";
+static const char *APP_VERSION_STR = "2.9.2";
+static const wchar_t *APP_VERSION_W = L"2.9.2";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -2711,7 +2711,9 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         G.settings.always_on_top = !G.settings.always_on_top;
                         G.desktop_is_fg = is_desktop_window(GetForegroundWindow());
                         update_idle_state_win(GetForegroundWindow());
-                        apply_all_overlay_layers(); save_config(); refresh_cardview();
+                        apply_all_overlay_layers(); save_config();
+                        show_toast(TW(G.settings.always_on_top ? STR_TOAST_MODE_TOP : STR_TOAST_MODE_DESK));
+                        refresh_cardview();
                         ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_SPEED:
                         ov->speed = ht.val; schedule_overlay_timer(ov); schedule_save();
@@ -2899,7 +2901,7 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             if (ov && ov->dragging) {
                 ov->dragging = false;
                 ReleaseCapture();
-                schedule_save();
+                save_config();
             }
             return 0;
         case WM_RBUTTONUP:
@@ -3811,7 +3813,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.1").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.2").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -4234,7 +4236,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.9.1 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.9.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -4491,7 +4493,7 @@ static void handle_hit_click(const App::Hit &h) {
             update_idle_state_win(GetForegroundWindow());
             apply_all_overlay_layers();
             save_config();
-            show_toast(TW(G.settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM));
+            show_toast(TW(G.settings.always_on_top ? STR_TOAST_MODE_TOP : STR_TOAST_MODE_DESK));
             refresh_cardview();
             break;
         case HK_ACT_REP:
@@ -4781,18 +4783,26 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_APP_FOREGROUND: {
             HWND fg = (HWND)lp;
             if (!fg) fg = GetForegroundWindow();
-            G.desktop_is_fg = is_desktop_window(fg);
-            update_idle_state_win(fg);
-            apply_all_overlay_layers();
+            /* Do NOT flip desktop_is_fg when our own context menu or launcher takes focus while viewing desktop! */
+            if (!is_our_window(fg)) {
+                G.desktop_is_fg = is_desktop_window(fg);
+                update_idle_state_win(fg);
+                apply_all_overlay_layers();
+            }
             return 0;
         }
         case WM_DISPLAYCHANGE: {
-            int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vw < 100 || vh < 100) { vx = 0; vy = 0; vw = GetSystemMetrics(SM_CXSCREEN); vh = GetSystemMetrics(SM_CYSCREEN); }
             for (auto &ov : G.overlays) {
-                ov->x = std::clamp(ov->x, std::min(0, -(ov->surf_w - 48)), std::max(0, sw - 48));
-                ov->y = std::clamp(ov->y, std::min(0, -(ov->surf_h - 48)), std::max(0, sh - 48));
+                ov->x = std::clamp(ov->x, vx - std::max(0, ov->surf_w - 48), vx + std::max(0, vw - 48));
+                ov->y = std::clamp(ov->y, vy - std::max(0, ov->surf_h - 48), vy + std::max(0, vh - 48));
                 render_overlay(ov.get(), true);
             }
+            save_config();
             return 0;
         }
         case WM_SIZE:
@@ -4907,8 +4917,13 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 refresh_cardview();
             } else if (wp == TIMER_ZORDER) {
                 if (!G.overlays.empty()) {
-                    bool dfg = is_desktop_window(GetForegroundWindow());
-                    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+                    HWND fg = GetForegroundWindow();
+                    bool dfg = is_our_window(fg) ? G.desktop_is_fg : is_desktop_window(fg);
+                    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                    if (vw < 100 || vh < 100) { vx = 0; vy = 0; vw = GetSystemMetrics(SM_CXSCREEN); vh = GetSystemMetrics(SM_CYSCREEN); }
                     for (auto &ov : G.overlays) {
                         if (!ov->visible || G.all_hidden) continue;
                         if (!ov->hwnd || !IsWindow(ov->hwnd)) {
@@ -4917,8 +4932,8 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                             create_overlay_window(ov.get());
                             continue;
                         }
-                        int cx = std::clamp(ov->x, std::min(0, -(ov->surf_w - 48)), std::max(0, sw - 48));
-                        int cy = std::clamp(ov->y, std::min(0, -(ov->surf_h - 48)), std::max(0, sh - 48));
+                        int cx = std::clamp(ov->x, vx - std::max(0, ov->surf_w - 48), vx + std::max(0, vw - 48));
+                        int cy = std::clamp(ov->y, vy - std::max(0, ov->surf_h - 48), vy + std::max(0, vh - 48));
                         if (cx != ov->x || cy != ov->y) {
                             ov->x = cx; ov->y = cy;
                             render_overlay(ov.get(), true);

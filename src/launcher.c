@@ -552,6 +552,8 @@ static OverlayItem *ctx_item(ActiveCardCtx *ctx) {
 
 static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->paused = !it->paused; char *cmd = g_strdup_printf("PAUSE %s %d", it->id, it->paused ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->paused = !it->paused; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
 static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->locked = !it->locked; char *cmd = g_strdup_printf("LOCK %s %d", it->id, it->locked ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->locked = !it->locked; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
+static void send_opt_str(AppState *app, const char *key, const char *val);
+static void send_opt_bool(AppState *app, const char *key, bool val);
 static void notify_daemon_settings(AppState *app);
 static void update_idle_row_sensitivity(AppState *app);
 
@@ -571,8 +573,8 @@ static void on_card_ontop(GtkButton *b, gpointer d) {
         }
     }
     update_idle_row_sensitivity(app);
-    notify_daemon_settings(app);
-    launcher_toast(app, T(app, app->settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM));
+    send_opt_bool(app, "always_on_top", app->settings.always_on_top);
+    launcher_toast(app, T(app, app->settings.always_on_top ? STR_TOAST_MODE_TOP : STR_TOAST_MODE_DESK));
     launcher_schedule_refresh_active(app);
 }
 static void on_card_download(GtkButton *b, gpointer d) {
@@ -924,6 +926,7 @@ void launcher_refresh_active(AppState *app) {
         gtk_box_append(GTK_BOX(brow), pct_badge);
         g_free(dim);
         gtk_box_append(GTK_BOX(brow), make_badge(it->anim && it->anim->is_png ? "PNG" : "GIF", "gifanima-badge-muted"));
+        if (!app->settings.always_on_top) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_CTX_BOTTOM), "gifanima-badge-muted"));
         if (it->paused || app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_PAUSED), "gifanima-badge-warn"));
         if (app->idle_paused && !it->paused && !app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_IDLE), "gifanima-badge-muted"));
         if (it->locked) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_LOCKED), "gifanima-badge-warn"));
@@ -1623,20 +1626,42 @@ static void notify_daemon_settings(AppState *app) {
     daemon_ipc_send(app, "RELOAD_SETTINGS");
 }
 
+static void send_opt_str(AppState *app, const char *key, const char *val) {
+    char cmd[220];
+    snprintf(cmd, sizeof(cmd), "SET_OPT %s %s", key, val);
+    char reply[128] = {0};
+    if (!daemon_ipc_request(app, cmd, reply, sizeof(reply))) {
+        notify_daemon_settings(app);
+    }
+}
+static void send_opt_bool(AppState *app, const char *key, bool val) {
+    send_opt_str(app, key, val ? "1" : "0");
+}
+static void send_opt_int(AppState *app, const char *key, int val) {
+    char b[32];
+    snprintf(b, sizeof(b), "%d", val);
+    send_opt_str(app, key, b);
+}
+static void send_opt_double(AppState *app, const char *key, double val) {
+    char b[32];
+    g_ascii_formatd(b, sizeof(b), "%.3f", val);
+    send_opt_str(app, key, b);
+}
+
 /* ---- Settings Callbacks ---- */
 static void on_sw_tray(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p;
     AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.tray_enabled = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "tray_enabled", app->settings.tray_enabled);
     launcher_toast(app, T(app, app->settings.tray_enabled ? STR_TOAST_TRAY_ON : STR_TOAST_TRAY_OFF));
 }
 static void on_sw_min(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.start_minimized = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "start_minimized", app->settings.start_minimized);
 }
 static void update_idle_row_sensitivity(AppState *app) {
     if (!app || !app->idle_switch_row) return;
@@ -1651,45 +1676,45 @@ static void on_sw_ontop(GObject *obj, GParamSpec *p, gpointer d) {
     if (app->rebuilding_ui) return;
     app->settings.always_on_top = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     update_idle_row_sensitivity(app);
-    notify_daemon_settings(app);
+    send_opt_bool(app, "always_on_top", app->settings.always_on_top);
+    launcher_toast(app, T(app, app->settings.always_on_top ? STR_TOAST_MODE_TOP : STR_TOAST_MODE_DESK));
     launcher_schedule_refresh_active(app);
 }
 static void on_sw_idle(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.idle_mode = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "idle_mode", app->settings.idle_mode);
 }
 static void on_sw_locknew(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.lock_new_gifs = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "lock_new_gifs", app->settings.lock_new_gifs);
 }
 static void on_sw_restore(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.restore_session = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "restore_session", app->settings.restore_session);
 }
 static void on_sw_scroll(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.scroll_resize = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "scroll_resize", app->settings.scroll_resize);
 }
 static void on_sw_autostart(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.autostart = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     config_apply_autostart(app);
-    notify_daemon_settings(app);
 }
 static void on_sw_autoupdate_row(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.auto_update = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_bool(app, "auto_update", app->settings.auto_update);
 }
 static void on_sw_autoupdate_popover(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
@@ -1702,7 +1727,7 @@ static void on_sw_autoupdate_popover(GObject *obj, GParamSpec *p, gpointer d) {
         adw_switch_row_set_active(ADW_SWITCH_ROW(app->auto_update_switch_row), v);
         app->rebuilding_ui = false;
     }
-    notify_daemon_settings(app);
+    send_opt_bool(app, "auto_update", app->settings.auto_update);
     if (v && !app->update_checking) start_update_check(app, false);
 }
 static void on_home_upd_check_clicked(GtkButton *b, gpointer d) {
@@ -1717,7 +1742,7 @@ static void on_theme_changed(GObject *obj, GParamSpec *p, gpointer d) {
     app->settings.theme = (AppTheme)adw_combo_row_get_selected(ADW_COMBO_ROW(obj));
     config_apply_theme(app);
     if (g_orb_area) gtk_widget_queue_draw(g_orb_area);
-    notify_daemon_settings(app);
+    send_opt_int(app, "theme", (int)app->settings.theme);
 }
 static gboolean deferred_rebuild_cb(gpointer d) {
     AppState *app = (AppState *)d;
@@ -1734,26 +1759,26 @@ static void on_lang_changed(GObject *obj, GParamSpec *p, gpointer d) {
     if (sel >= LANG_COUNT) return;
     if ((AppLang)sel == app->settings.lang) return;
     app->settings.lang = (AppLang)sel;
-    notify_daemon_settings(app);
+    send_opt_str(app, "lang", g_lang_codes[app->settings.lang]);
     g_idle_add(deferred_rebuild_cb, app);
 }
 static void on_spin_scale(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.default_scale = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_double(app, "default_scale", app->settings.default_scale);
 }
 static void on_spin_opacity(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.default_opacity = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_double(app, "default_opacity", app->settings.default_opacity);
 }
 static void on_spin_speed(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.default_speed = adw_spin_row_get_value(ADW_SPIN_ROW(obj));
-    notify_daemon_settings(app);
+    send_opt_double(app, "default_speed", app->settings.default_speed);
 }
 
 /* ---- Build Pages ---- */

@@ -9,6 +9,7 @@
 #include <wayland-cursor.h>
 #include <cairo.h>
 #include <pango/pangocairo.h>
+#include <systemd/sd-bus.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -257,6 +258,10 @@ struct _Daemon {
     size_t hypr_ev_len;
     bool effective_light;
 
+    /* KDE/KWin 6 D-Bus handle (lazy, for showingDesktop / Meta+D & Idle Mode) */
+    sd_bus *kwin_bus;
+    bool kwin_showing_desktop;
+
     Settings settings;
     Overlay *overlays[MAX_OVERLAYS + MAX_DESPAWN];
     int overlay_count;
@@ -473,8 +478,42 @@ static bool niri_has_focused_window(void) {
     return strstr(buf, "\"FocusedWindow\"") != NULL;
 }
 
-static void update_idle_state(Daemon *d) {
+static bool kwin_query_showing_desktop(Daemon *d, bool *out_showing) {
+    const char *desk = getenv("XDG_CURRENT_DESKTOP");
+    if (!desk || !strcasestr(desk, "KDE")) return false;
+    if (!d->kwin_bus) {
+        if (sd_bus_open_user(&d->kwin_bus) < 0) {
+            d->kwin_bus = NULL;
+            return false;
+        }
+    }
+    int showing = 0;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int r = sd_bus_get_property_trivial(d->kwin_bus,
+                                        "org.kde.KWin",
+                                        "/KWin",
+                                        "org.kde.KWin",
+                                        "showingDesktop",
+                                        &err,
+                                        'b',
+                                        &showing);
+    sd_bus_error_free(&err);
+    if (r < 0) return false;
+    if (out_showing) *out_showing = (showing != 0);
+    return true;
+}
+
+static void update_idle_state_except(Daemon *d, int except_fd) {
     bool want = false;
+    bool kwin_sd = false;
+    bool has_kwin = kwin_query_showing_desktop(d, &kwin_sd);
+    if (has_kwin && kwin_sd != d->kwin_showing_desktop) {
+        d->kwin_showing_desktop = kwin_sd;
+        if (!d->settings.always_on_top && !d->all_hidden) {
+            /* Ensure LAYER_BOTTOM surfaces remain valid/committed across Meta+D transitions */
+            overlay_repair_all(d, false);
+        }
+    }
     /* Idle mode is automatically disabled when always_on_top (overlay over all windows) is ON */
     if (d->settings.idle_mode && !d->settings.always_on_top) {
         if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
@@ -483,6 +522,9 @@ static void update_idle_state(Daemon *d) {
             want = sway_has_focused_window();
         } else if (getenv("NIRI_SOCKET")) {
             want = niri_has_focused_window();
+        } else if (has_kwin) {
+            /* On KDE Plasma 6: pause when normal desktop isn't shown via Meta+D */
+            want = !kwin_sd;
         }
     }
     if (want != d->idle_paused) {
@@ -493,8 +535,12 @@ static void update_idle_state(Daemon *d) {
                 d->overlays[i]->next_frame_ms = t + 20;
             }
         }
-        daemon_broadcast_state(d);
+        daemon_broadcast_state_except(d, except_fd);
     }
+}
+
+static void update_idle_state(Daemon *d) {
+    update_idle_state_except(d, -1);
 }
 
 static int hypr_open_event_socket(void) {
@@ -1066,7 +1112,7 @@ static void load_config(Daemon *d) {
     free(txt);
 }
 
-static void reload_settings_only(Daemon *d) {
+static void reload_settings_only(Daemon *d, int except_fd) {
     FILE *fp = fopen(d->config_path, "rb");
     if (!fp) return;
     fseek(fp, 0, SEEK_END);
@@ -1115,10 +1161,16 @@ static void reload_settings_only(Daemon *d) {
             if (d->menu.open) { build_menu_layout(&d->menu); menu_render(d); }
         }
         if (old_top != d->settings.always_on_top) {
+            if (d->menu.open) menu_close(d);
+            d->dragging = false;
+            d->drag_item = NULL;
+            d->ptr_overlay = NULL;
             overlay_repair_all(d, true);
-            update_idle_state(d);
+            update_idle_state_except(d, except_fd);
+            save_config(d);
+            daemon_broadcast_state_except(d, except_fd);
         } else if (old_idle != d->settings.idle_mode) {
-            update_idle_state(d);
+            update_idle_state_except(d, except_fd);
         }
     }
     free(txt);
@@ -2578,7 +2630,9 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
         if (ov) {
             set_cursor(d, ov->locked ? "left_ptr" : "grab", serial);
         }
-        schedule_save(d);
+        /* Persist final drag coordinates immediately so launcher/config.json never rolls back! */
+        save_config(d);
+        daemon_broadcast_state(d);
     }
 }
 
@@ -2673,7 +2727,11 @@ static void on_out_mode(void *data, struct wl_output *o, uint32_t flags, int32_t
         bool changed = (d->screen_w != w || d->screen_h != h);
         d->screen_w = w;
         d->screen_h = h;
-        if (changed) overlay_repair_all(d, false);
+        if (changed) {
+            overlay_repair_all(d, false);
+            save_config(d);
+            daemon_broadcast_state(d);
+        }
     }
 }
 static void on_out_done(void *d, struct wl_output *o) { (void)d; (void)o; }
@@ -2810,9 +2868,71 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         ipc_reply(reply_fd, "OK\n");
         d->running = false;
     } else if (strcmp(line, "RELOAD_SETTINGS") == 0) {
-        reload_settings_only(d);
+        reload_settings_only(d, reply_fd);
         overlay_repair_all(d, false);
         ipc_reply(reply_fd, "OK\n");
+    } else if (strncmp(line, "SET_OPT ", 8) == 0) {
+        /* Single-writer atomic setting update — NEVER clobbers live overlay x/y positions! */
+        char key[64] = {0}, val[128] = {0};
+        if (sscanf(line + 8, "%63s %127s", key, val) != 2) {
+            ipc_reply(reply_fd, "ERR bad_args\n");
+            return;
+        }
+        bool bv = (atoi(val) != 0 || strcmp(val, "true") == 0);
+        bool top_changed = false, tray_changed = false, theme_changed = false, lang_changed = false, idle_changed = false;
+        if (strcmp(key, "always_on_top") == 0) {
+            top_changed = (d->settings.always_on_top != bv);
+            d->settings.always_on_top = bv;
+        } else if (strcmp(key, "idle_mode") == 0) {
+            idle_changed = (d->settings.idle_mode != bv);
+            d->settings.idle_mode = bv;
+        } else if (strcmp(key, "tray_enabled") == 0) {
+            tray_changed = (d->settings.tray_enabled != bv);
+            d->settings.tray_enabled = bv;
+        } else if (strcmp(key, "start_minimized") == 0) {
+            d->settings.start_minimized = bv;
+        } else if (strcmp(key, "lock_new_gifs") == 0) {
+            d->settings.lock_new_gifs = bv;
+        } else if (strcmp(key, "restore_session") == 0) {
+            d->settings.restore_session = bv;
+        } else if (strcmp(key, "auto_update") == 0) {
+            d->settings.auto_update = bv;
+        } else if (strcmp(key, "scroll_resize") == 0) {
+            d->settings.scroll_resize = bv;
+        } else if (strcmp(key, "default_scale") == 0) {
+            d->settings.default_scale = clamp_d(strtod(val, NULL), 0.2, 3.5);
+        } else if (strcmp(key, "default_opacity") == 0) {
+            d->settings.default_opacity = clamp_d(strtod(val, NULL), 0.15, 1.0);
+        } else if (strcmp(key, "default_speed") == 0) {
+            d->settings.default_speed = clamp_d(strtod(val, NULL), 0.25, 3.0);
+        } else if (strcmp(key, "theme") == 0) {
+            int tv = clamp_i(atoi(val), 0, 2);
+            theme_changed = (d->settings.theme != tv);
+            d->settings.theme = tv;
+        } else if (strcmp(key, "lang") == 0) {
+            AppLang nl = i18n_lang_from_code(val);
+            lang_changed = (d->settings.lang != nl);
+            d->settings.lang = nl;
+        } else {
+            ipc_reply(reply_fd, "ERR unknown_opt\n");
+            return;
+        }
+        save_config(d);
+        if (tray_changed) sd_tray_set_enabled(d->tray, d->settings.tray_enabled);
+        if (theme_changed) { refresh_effective_theme(d); if (d->menu.open) menu_render(d); }
+        if (lang_changed) { sd_tray_refresh(d->tray); if (d->menu.open) { build_menu_layout(&d->menu); menu_render(d); } }
+        if (top_changed) {
+            if (d->menu.open) menu_close(d);
+            d->dragging = false;
+            d->drag_item = NULL;
+            d->ptr_overlay = NULL;
+            overlay_repair_all(d, true);
+            update_idle_state_except(d, reply_fd);
+        } else if (idle_changed) {
+            update_idle_state_except(d, reply_fd);
+        }
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strcmp(line, "PAUSE_ALL") == 0) {
         d->all_paused = !d->all_paused;
         sd_tray_refresh(d->tray);
@@ -2981,7 +3101,9 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         Overlay *ov = overlay_find(d, line + 7);
         if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
         overlay_center(ov);
+        save_config(d);
         ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else {
         ipc_reply(reply_fd, "ERR unknown_cmd\n");
     }
@@ -3368,6 +3490,7 @@ int main(int argc, char **argv) {
     menu_close(&d);
     while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);
     sd_tray_free(d.tray);
+    if (d.kwin_bus) { sd_bus_unref(d.kwin_bus); d.kwin_bus = NULL; }
     if (d.hypr_ev_fd >= 0) { close(d.hypr_ev_fd); d.hypr_ev_fd = -1; }
     if (d.listen_fd >= 0) { close(d.listen_fd); unlink(d.sock_path); }
     if (d.cursor_surface) wl_surface_destroy(d.cursor_surface);

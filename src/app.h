@@ -14,7 +14,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.9.1"
+#define APP_VERSION     "2.9.2"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 #define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
