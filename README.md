@@ -1,188 +1,77 @@
 <div align="center">
 
-<img src="assets/icons/hicolor/256x256/apps/gifanima.png" alt="gifanima logo" width="128" height="128" />
+<img src="assets/icons/hicolor/256x256/apps/gifanima.png" alt="gifanima" width="84" height="84" />
 
 # gifanima
 
-**GIFs animados transparentes e *desktop pets* flutuando na sua tela — leve, nativo e open source.**
-
-Acima de todas as janelas ou apenas na área de trabalho, para **Linux (Wayland)** e **Windows (x64)**.
+GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open source.
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/release-v2.8.0-ff6ea8?style=for-the-badge&labelColor=181a24" alt="Versão v2.8.0" />
+    <img src="https://img.shields.io/badge/v2.8.0-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.8.0" />
   </a>
+  <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
+  <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
   <a href="https://gifanima.github.io/">
-    <img src="https://img.shields.io/badge/site-gifanima.github.io-e85d9f?style=for-the-badge&labelColor=181a24" alt="Site Oficial" />
+    <img src="https://img.shields.io/badge/site-gifanima.github.io-2b2f3d?style=flat-square" alt="Site oficial" />
   </a>
-  <img src="https://img.shields.io/badge/Linux-Wayland%20%2B%20AppImage-5b9bd5?style=for-the-badge&logo=linux&logoColor=white&labelColor=181a24" alt="Linux AppImage" />
-  <img src="https://img.shields.io/badge/Windows-Win32%20%2B%20GDI%2B-00a4ef?style=for-the-badge&logo=windows&logoColor=white&labelColor=181a24" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/idiomas-10-ff8cc2?style=for-the-badge&labelColor=181a24" alt="10 idiomas" />
-  <img src="https://img.shields.io/badge/fontes%20online-8-c084fc?style=for-the-badge&labelColor=181a24" alt="8 fontes online" />
 </p>
 
-<p>
-  <a href="https://github.com/gifanima/gifanima/releases/latest"><strong>⬇ Baixar última versão</strong></a>
-  &nbsp;•&nbsp;
-  <a href="https://gifanima.github.io/"><strong>🌐 Site Oficial</strong></a>
-  &nbsp;•&nbsp;
-  <a href="#-capturas-de-tela"><strong>🖼️ Capturas</strong></a>
-  &nbsp;•&nbsp;
-  <a href="#-recursos"><strong>✨ Recursos</strong></a>
-  &nbsp;•&nbsp;
-  <a href="#-fontes-online"><strong>🔎 Fontes Online</strong></a>
-  &nbsp;•&nbsp;
-  <a href="#-como-compilar"><strong>🛠️ Compilar</strong></a>
-</p>
+[Download](https://github.com/gifanima/gifanima/releases/latest) · [Site](https://gifanima.github.io/) · [Recursos](#recursos) · [Fontes](#fontes-online) · [Compilar](#como-compilar)
 
 </div>
 
----
-
-## 🖼️ Capturas de Tela
-
-<div align="center">
+<br />
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/home-dark.png" alt="gifanima v2.8.0 — Tema Escuro (Material Design 3)" />
-      <br />
-      <sub><strong>Tema Escuro (Obsidian Sakura)</strong> — Interface Material Design 3 com ícone discreto de atualizações no canto superior direito</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/screenshots/home-light.png" alt="gifanima v2.8.0 — Tema Claro (Sakura Blossom)" />
-      <br />
-      <sub><strong>Tema Claro (Sakura Blossom)</strong> — Suporte real a Escuro, Seguir sistema e Claro em ambas as plataformas</sub>
-    </td>
+    <td><img src="docs/screenshots/home-dark.png" alt="gifanima — Tema escuro" /></td>
+    <td><img src="docs/screenshots/home-light.png" alt="gifanima — Tema claro" /></td>
   </tr>
 </table>
 
-<p>
-  <img src="docs/screenshots/online-dark.png" alt="gifanima v2.8.0 — Repositório Online com GIFs chibi transparentes" width="92%" />
-  <br />
-  <sub><strong>Repositório Online</strong> — Barra compacta (Busca + Fonte + Atualizar), categorias em barra horizontal rolável e 8 fontes públicas SFW</sub>
+<p align="center">
+  <img src="docs/screenshots/online-dark.png" alt="gifanima — Galeria online" width="88%" />
 </p>
 
-<p>
-  <img src="assets/mascot.gif" alt="Mascote chibi animado transparente do gifanima" width="96" />
-  <br />
-  <sub><em>Exemplo de animação chibi com fundo transparente suportada diretamente no desktop</em></sub>
-</p>
+## Download
 
-</div>
+- **Linux (x86_64):** [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) — 1,58 MB (portátil)
+- **Windows (x64):** [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) — 1,57 MB (executável único)
 
----
+## Recursos
 
-## ✨ Recursos
+- **Material Design 3** em tema escuro, claro ou seguindo o sistema, com fundo animado suave e pausa automática quando sem foco.
+- **Baixo consumo:** daemon Wayland em C puro com *streaming* no Linux (launcher GTK4 fecha e libera memória quando a bandeja está ativa) e executável nativo Win32/GDI+ no Windows.
+- **Controle direto na tela:** modo *Sobrepor tudo* ou *Apenas área de trabalho*, compatível com `Win + D` (Windows) e edição de widgets no Hyprland (`Super+Shift+D`).
+- **Mini painel no botão direito:** pausar, travar, topo/fundo, espelhar, tamanho, opacidade, velocidade, centralizar, substituir e remover.
+- **Modo ocioso:** pausa automaticamente os GIFs quando há uma janela focada ou maximizada.
+- **Atualizações e downloads:** ícone discreto no canto superior direito com busca no GitHub e opção de atualização automática, além de botão para salvar GIFs na pasta *Downloads*.
+- **10 idiomas** com troca imediata: PT-BR, EN, ES, FR, DE, IT, RU, JA, ZH-CN e KO.
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
+## Fontes online
 
-### 🎨 Visual Material Design 3
-- **Sakura Pink Dark & Light** idênticos no Linux (GTK4/libadwaita) e no Windows (GDI+ anti-aliased + DPI `PerMonitorV2`).
-- **Fundo animado ultra-suave:** 3 sprites radiais pré-renderizados (`256×256`) em ~33 FPS com pausa automática quando sem foco.
-- **Tipografia & ícones próprios:** `Bricolage Grotesque` + `Plus Jakarta Sans` embutidas e logo `256×256` / `512×512` em alta nitidez.
+8 fontes públicas (SFW) com foco em GIFs/APNGs animados chibi transparentes e de anime:
 
-    </td>
-    <td width="50%" valign="top">
+- **Safebooru** — 24 categorias (chibi, anime transparente, Miku, Frieren, Bocchi, Vtuber…) e busca livre com autocomplete
+- **Danbooru (SFW)** — 13 categorias animadas e busca livre
+- **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
+- **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-### ⚡ Leve e Inteligente
-- **Linux em dois processos:** daemon residentes em C puro (`gifanima`) com decodificação em *streaming* e launcher GTK4 sob demanda que libera 100% da RAM ao fechar.
-- **Windows portátil:** executável único (~1,57 MB, zero DLLs externas) com worker pool limitado.
-- **Modo Ocioso:** pausa os GIFs automaticamente quando há uma janela focada ou maximizada (desabilitado enquanto a sobreposição total está ativa).
+## Novidades da v2.8.0
 
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
+- Corrigido o crash da aba Online no Linux (AppImage) quando `XDG_DATA_DIRS` estava vazio.
+- Fundo rosa reimplementado com 3 sprites radiais pré-renderizados em ~33 FPS.
+- Logo em alta resolução (`256×256` na sidebar e `512×512` em Sobre).
+- Ícone discreto de atualizações no canto superior direito com opção de atualização automática.
+- Toolbar Online compacta com categorias em barra horizontal rolável, correção do limite de 2 tags do Danbooru e adição de PurrBot e nekos.life.
+- Rodapé ajustado (*Encerrar app* sem corte no modo janela).
 
-### 🪟 Controle Total na Tela
-- Modo **Sobrepor tudo** (`LAYER_OVERLAY` / `HWND_TOPMOST`) ou **Apenas área de trabalho** (`LAYER_BOTTOM` / `HWND_BOTTOM`).
-- Compatível com **`Win + D`** no Windows e com edição da área de trabalho / widgets no Hyprland (`Super+Shift+D`, via `socket2.sock`).
-- **Mini painel no botão direito:** tocar/pausar, travar, topo/fundo, espelhar, tamanho, opacidade, velocidade, centralizar, substituir e remover.
-
-    </td>
-    <td width="50%" valign="top">
-
-### 🌍 Pronto para o Dia a Dia
-- **10 idiomas com troca em tempo real:** Português (BR), English, Español, Français, Deutsch, Italiano, Русский, 日本語, 中文 (简体) e 한국어.
-- **Atualizações diretas do GitHub:** ícone discreto no canto superior direito com versão atual, busca manual e opção de **Atualização automática**.
-- **Download local:** salve qualquer GIF direto na pasta **Downloads** pela aba Na Tela, Biblioteca ou Online.
-- **Bandeja do sistema e autostart** confiáveis no Linux (`StatusNotifierItem` D-Bus + XDG/systemd) e no Windows (`HKCU\...\Run`).
-
-    </td>
-  </tr>
-</table>
-
----
-
-## 🔎 Fontes Online
-
-Explore **8 fontes públicas (SFW)** com foco em GIFs e APNGs animados **chibi transparentes** e de anime:
-
-| Fonte | Destaque | Busca Livre |
-| :--- | :--- | :---: |
-| **Safebooru** | 24 categorias com foco em *chibi/anime transparente* (Miku, Neko, Frieren, Bocchi, Vtuber, Pixel Chibi…) | ✅ + Autocomplete |
-| **Danbooru (SFW)** | 13 categorias animadas filtradas para classificação *general/sensitive* | ✅ (limite 2 tags) |
-| **Chibi Showcase (LofiBot)** | Coleção curada de chibis *rounded* e *pixel art* transparentes | — |
-| **nekos.best** | Reações, dança, expressões e humor em alta qualidade | — |
-| **OtakuGIFs** | Reações rápidas de comédia, ação e celebração | — |
-| **Kawaii.red** | GIFs fofos e expressões de anime | — |
-| **PurrBot** | Animações SFW fofas (`dance`, `hug`, `pat`, `blush`, `comfy`…) | — |
-| **nekos.life** | Clássicos de reações animadas em GIF | — |
-
----
-
-## 📦 Download & Instalação
-
-| Plataforma | Arquivo | Tamanho | Observação |
-| :--- | :--- | :---: | :--- |
-| **Linux (x86_64)** | [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) | **1,58 MB** | Portátil (`chmod +x` e executar) |
-| **Windows (x64)** | [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) | **1,57 MB** | Portátil, executável único (zero instalação) |
-
-> **Dica (Linux):** ao ativar *Iniciar com o Linux*, o gifanima cria automaticamente o atalho XDG (`~/.config/autostart/gifanima.desktop`) e a unidade `systemd --user` (`gifanima.service`) para funcionar tanto em GNOME/KDE quanto em Hyprland/Sway/Niri.
-
----
-
-## 📜 Novidades da v2.8.0
-
-- **Crash da aba Online no Linux (AppImage) corrigido:** resolvido `SIGABRT` em `libgiognomeproxy.so` quando `XDG_DATA_DIRS` estava vazio (`AppRun` + proteção preventiva em `src/main.c` e `src/online.c`).
-- **Fundo rosa animado ultra-suave:** 3 sprites radiais pré-renderizados (`256×256`) com delta-time real em ~33 FPS.
-- **Logo em alta resolução:** `256×256` nítida na sidebar (`52×52`) e `512×512` em Sobre.
-- **Botão discreto de atualizações no canto superior direito:** apenas o símbolo de update com popover/menu e opção de **Atualização automática**.
-- **Toolbar Online otimizada + 8 fontes:** busca + fonte + atualizar em uma linha, categorias em barra horizontal rolável, correção do HTTP 422 no Danbooru e adição de **PurrBot** e **nekos.life**.
-- **Rodapé corrigido:** texto *Encerrar app* sem corte no modo janela.
-- **Auditoria completa e 0 warnings** no build Linux e no cross-compile Windows (`llvm-mingw`), com `174/174` strings alinhadas nos 10 idiomas.
+## Como compilar
 
 <details>
-<summary><strong>Ver novidades anteriores (v2.7.0 / v2.6.0)</strong></summary>
+<summary>Linux / AppImage</summary>
 
-- **v2.7.0:** Material Design 3 Sakura Pink (Escuro & Claro), correção da bandeja D-Bus e autostart no Linux, restack via `socket2.sock` no Hyprland (`Super+Shift+D`), Modo Ocioso, atualizador do GitHub e download direto para Downloads.
-- **v2.6.0:** 10 idiomas integrados, botão direto para o GitHub, fontes `Bricolage Grotesque` + `Plus Jakarta Sans` e ícones vetoriais personalizados.
-
-</details>
-
----
-
-## 🛠️ Arquitetura & Como Compilar
-
-```text
-gifanima/
-├── src/                  # Launcher GTK4 / libadwaita (Linux)
-│   └── daemon/           # Daemon Wayland puro, stream_anim.c e bandeja D-Bus
-├── windows/              # App nativo Win32 + GDI+ + WinHTTP (gifanima_win.cpp)
-├── assets/               # Logo (32–512px), ícones SVG, fontes OFL, mascot.gif, style.css
-├── docs/screenshots/     # Capturas usadas nesta página
-├── packaging/            # Script de empacotamento AppImage
-└── protocols/            # XMLs xdg-shell e wlr-layer-shell-unstable-v1
-```
-
-<details>
-<summary><strong>Instruções de compilação (Linux, AppImage e Windows)</strong></summary>
-
-#### Linux
 Dependências: `gcc`, `make`, `wayland-client`, `wayland-cursor`, `cairo`, `pangocairo`, `libsystemd`, `libpng`, `zlib`, `giflib`, `gtk4`, `libadwaita-1`, `gtk4-layer-shell-0` *(opcional)*, `libsoup-3.0`, `json-glib-1.0`.
 
 ```bash
@@ -190,21 +79,24 @@ make -j$(nproc)
 APPIMAGETOOL=/caminho/para/appimagetool-x86_64.AppImage bash packaging/build-appimage.sh
 ```
 
-#### Windows (cross-compile no Linux via `llvm-mingw`)
+</details>
+
+<details>
+<summary>Windows (cross-compile via llvm-mingw)</summary>
+
 ```bash
 LLVM_MINGW=/caminho/para/llvm-mingw/bin bash windows/build-windows.sh
 ```
 
 </details>
 
----
+## Estrutura
 
-<div align="center">
-
-Feito com carinho para deixar sua área de trabalho mais viva 🌸
-<br />
-<a href="https://gifanima.github.io/">Site Oficial</a> •
-<a href="https://github.com/gifanima/gifanima/releases">Releases</a> •
-<a href="https://github.com/gifanima/gifanima/issues">Reportar bug / Sugerir recurso</a>
-
-</div>
+```text
+src/            # Launcher GTK4 / libadwaita (Linux)
+src/daemon/     # Daemon Wayland puro e bandeja D-Bus (Linux)
+windows/        # App nativo Win32 + GDI+ + WinHTTP
+assets/         # Logo, ícones SVG, fontes OFL, mascot.gif, style.css
+docs/           # Capturas de tela
+packaging/      # Empacotamento AppImage
+```
