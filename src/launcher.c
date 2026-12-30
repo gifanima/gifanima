@@ -26,129 +26,157 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
     if (had_items) malloc_trim(0);
 }
 
-/* ---- Dynamic Blurred Pink Ambient Orb Background (cached 64x40 gaussian buffer) ---- */
-#define ORB_W 64
-#define ORB_H 40
-static guint g_orb_timer_id = 0;
+/* ---- Ultra-Smooth Pre-Rendered Radial Ambient Pink Background (zero exp() per frame!) ---- */
+#define ORB_BLOB_SIZE 256
+#define ORB_COUNT     3
+static guint g_orb_tick_id = 0;
 static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
-static double g_orb_last_t = -1.0;
-static int g_orb_last_w = 0, g_orb_last_h = 0;
-static bool g_orb_last_light = false;
-static uint32_t g_orb_px[ORB_W * ORB_H];
-static cairo_surface_t *g_orb_surf = NULL;
+static gint64 g_orb_last_frame_us = 0;
+static bool g_orb_blobs_light = false;
+static bool g_orb_blobs_ready = false;
+static cairo_surface_t *g_orb_blobs[ORB_COUNT] = { NULL, NULL, NULL };
 
-static void render_orb_surface(int view_w, int view_h, bool is_light) {
-    if (!g_orb_surf) {
-        g_orb_surf = cairo_image_surface_create_for_data(
-            (unsigned char *)g_orb_px, CAIRO_FORMAT_RGB24, ORB_W, ORB_H, ORB_W * 4);
-    }
-    if (g_orb_t == g_orb_last_t && view_w == g_orb_last_w && view_h == g_orb_last_h && is_light == g_orb_last_light) {
-        return; /* Cached! Zero math on hover/button repaints */
-    }
-    g_orb_last_t = g_orb_t;
-    g_orb_last_w = view_w;
-    g_orb_last_h = view_h;
-    g_orb_last_light = is_light;
+static cairo_surface_t *make_radial_blob(double r, double g, double b, double peak_alpha) {
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ORB_BLOB_SIZE, ORB_BLOB_SIZE);
+    cairo_t *cr = cairo_create(s);
+    double c = ORB_BLOB_SIZE * 0.5;
+    cairo_pattern_t *pat = cairo_pattern_create_radial(c, c, 0.0, c, c, c);
+    /* Smooth 7-stop gaussian-like falloff for silky zero-banding glow */
+    cairo_pattern_add_color_stop_rgba(pat, 0.00, r, g, b, peak_alpha);
+    cairo_pattern_add_color_stop_rgba(pat, 0.18, r, g, b, peak_alpha * 0.86);
+    cairo_pattern_add_color_stop_rgba(pat, 0.36, r, g, b, peak_alpha * 0.58);
+    cairo_pattern_add_color_stop_rgba(pat, 0.56, r, g, b, peak_alpha * 0.30);
+    cairo_pattern_add_color_stop_rgba(pat, 0.74, r, g, b, peak_alpha * 0.12);
+    cairo_pattern_add_color_stop_rgba(pat, 0.90, r, g, b, peak_alpha * 0.025);
+    cairo_pattern_add_color_stop_rgba(pat, 1.00, r, g, b, 0.0);
+    cairo_set_source(cr, pat);
+    cairo_paint(cr);
+    cairo_pattern_destroy(pat);
+    cairo_destroy(cr);
+    return s;
+}
 
-    double t = g_orb_t;
-    double cx1 = 0.62 + 0.24 * sin(t * 0.42);
-    double cy1 = 0.44 + 0.26 * cos(t * 0.31);
-    double k1  = 2.8 / ((0.48 + 0.045 * sin(t * 0.55)) * (0.48 + 0.045 * sin(t * 0.55)));
-
-    double cx2 = 0.28 + 0.22 * cos(t * 0.27 + 1.2);
-    double cy2 = 0.72 + 0.20 * sin(t * 0.37 + 0.8);
-    double k2  = 3.1 / ((0.40 + 0.035 * cos(t * 0.48)) * (0.40 + 0.035 * cos(t * 0.48)));
-
-    double cx3 = 0.45 + 0.30 * sin(t * 0.21 + 2.4);
-    double cy3 = 0.14 + 0.14 * cos(t * 0.29 + 1.6);
-    double k3  = 3.6 / (0.32 * 0.32);
-
-    double aspect = (double)view_w / (double)(view_h > 0 ? view_h : 1);
-    double a2 = aspect * aspect;
-    cairo_surface_flush(g_orb_surf);
-    for (int y = 0; y < ORB_H; y++) {
-        double v = (y + 0.5) / (double)ORB_H;
-        double dy1 = (v - cy1) * (v - cy1);
-        double dy2 = (v - cy2) * (v - cy2);
-        double dy3 = (v - cy3) * (v - cy3);
-        uint32_t *row = g_orb_px + y * ORB_W;
-        for (int x = 0; x < ORB_W; x++) {
-            double u = (x + 0.5) / (double)ORB_W;
-            double dx1 = (u - cx1) * (u - cx1) * a2;
-            double dx2 = (u - cx2) * (u - cx2) * a2;
-            double dx3 = (u - cx3) * (u - cx3) * a2;
-
-            double r, g, b;
-            if (is_light) {
-                /* Soft Material 3 Sakura Blossom Light ambient mesh */
-                double w1 = exp(-(dx1 + dy1) * k1) * 0.26;
-                double w2 = exp(-(dx2 + dy2) * k2) * 0.20;
-                double w3 = exp(-(dx3 + dy3) * k3) * 0.14;
-                r = 255.0 - w1 * 6.0  - w2 * 16.0 - w3 * 2.0;
-                g = 247.0 - w1 * 72.0 - w2 * 48.0 - w3 * 28.0;
-                b = 251.0 - w1 * 38.0 - w2 * 12.0 - w3 * 18.0;
-            } else {
-                /* Deep Material 3 Obsidian Sakura Dark ambient mesh */
-                double w1 = exp(-(dx1 + dy1) * k1) * 0.42;
-                double w2 = exp(-(dx2 + dy2) * k2) * 0.30;
-                double w3 = exp(-(dx3 + dy3) * k3) * 0.16;
-                r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
-                g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
-                b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
-            }
-
-            double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
-            uint32_t ri = (uint32_t)CLAMP((int)(r + dith), 0, 255);
-            uint32_t gi = (uint32_t)CLAMP((int)(g + dith), 0, 255);
-            uint32_t bi = (uint32_t)CLAMP((int)(b + dith), 0, 255);
-            row[x] = (ri << 16) | (gi << 8) | bi;
+static void ensure_orb_blobs(bool is_light) {
+    if (g_orb_blobs_ready && g_orb_blobs_light == is_light) return;
+    for (int i = 0; i < ORB_COUNT; i++) {
+        if (g_orb_blobs[i]) {
+            cairo_surface_destroy(g_orb_blobs[i]);
+            g_orb_blobs[i] = NULL;
         }
     }
-    cairo_surface_mark_dirty(g_orb_surf);
+    if (is_light) {
+        /* Material 3 Sakura Blossom Light ambient blobs */
+        g_orb_blobs[0] = make_radial_blob(1.00, 0.42, 0.70, 0.24);
+        g_orb_blobs[1] = make_radial_blob(0.92, 0.54, 0.96, 0.18);
+        g_orb_blobs[2] = make_radial_blob(1.00, 0.66, 0.80, 0.16);
+    } else {
+        /* Deep Material 3 Obsidian Sakura Dark ambient blobs */
+        g_orb_blobs[0] = make_radial_blob(1.00, 0.28, 0.62, 0.42);
+        g_orb_blobs[1] = make_radial_blob(0.90, 0.36, 0.80, 0.30);
+        g_orb_blobs[2] = make_radial_blob(1.00, 0.48, 0.72, 0.20);
+    }
+    g_orb_blobs_light = is_light;
+    g_orb_blobs_ready = true;
+}
+
+static void blit_orb_blob(cairo_t *cr, cairo_surface_t *blob, double cx, double cy, double rx, double ry) {
+    if (!blob || rx <= 1.0 || ry <= 1.0) return;
+    cairo_save(cr);
+    cairo_translate(cr, cx, cy);
+    cairo_scale(cr, (rx * 2.0) / ORB_BLOB_SIZE, (ry * 2.0) / ORB_BLOB_SIZE);
+    cairo_set_source_surface(cr, blob, -ORB_BLOB_SIZE * 0.5, -ORB_BLOB_SIZE * 0.5);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    cairo_paint(cr);
+    cairo_restore(cr);
 }
 
 static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
     (void)area;
     AppState *app = (AppState *)user_data;
     if (width <= 0 || height <= 0) return;
-    render_orb_surface(width, height, app ? app->effective_light : false);
-    cairo_save(cr);
-    cairo_scale(cr, (double)width / (double)ORB_W, (double)height / (double)ORB_H);
-    cairo_set_source_surface(cr, g_orb_surf, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+    bool is_light = app ? app->effective_light : false;
+    ensure_orb_blobs(is_light);
+
+    /* Base backdrop fill */
+    if (is_light) cairo_set_source_rgb(cr, 1.00, 0.968, 0.984);
+    else          cairo_set_source_rgb(cr, 0.032, 0.036, 0.058);
     cairo_paint(cr);
-    cairo_restore(cr);
+
+    double t = g_orb_t;
+    double w = (double)width;
+    double h = (double)height;
+    double m = fmax(w, h);
+
+    /* Graceful Lissajous orbital motion with subtle breathing radii */
+    double cx1 = w * (0.62 + 0.26 * sin(t * 0.42));
+    double cy1 = h * (0.44 + 0.28 * cos(t * 0.31));
+    double r1  = m * (0.44 + 0.055 * sin(t * 0.57));
+
+    double cx2 = w * (0.28 + 0.24 * cos(t * 0.27 + 1.2));
+    double cy2 = h * (0.72 + 0.22 * sin(t * 0.37 + 0.8));
+    double r2  = m * (0.38 + 0.048 * cos(t * 0.49));
+
+    double cx3 = w * (0.48 + 0.32 * sin(t * 0.22 + 2.4));
+    double cy3 = h * (0.16 + 0.16 * cos(t * 0.30 + 1.6));
+    double r3  = m * (0.31 + 0.035 * sin(t * 0.44 + 0.5));
+
+    cairo_set_operator(cr, is_light ? CAIRO_OPERATOR_OVER : CAIRO_OPERATOR_SCREEN);
+    blit_orb_blob(cr, g_orb_blobs[0], cx1, cy1, r1 * 1.12, r1 * 0.92);
+    blit_orb_blob(cr, g_orb_blobs[1], cx2, cy2, r2 * 1.06, r2 * 0.94);
+    blit_orb_blob(cr, g_orb_blobs[2], cx3, cy3, r3 * 1.18, r3 * 0.88);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 }
 
-static gboolean on_orb_tick(gpointer user_data) {
+static gboolean on_orb_tick_cb(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
+    (void)clock;
     AppState *app = (AppState *)user_data;
     if (!app || app->quitting) {
-        g_orb_timer_id = 0;
+        g_orb_tick_id = 0;
         return G_SOURCE_REMOVE;
     }
-    /* Pause ambient animation when hidden/unfocused to keep CPU near 0% */
-    if (g_orb_area && gtk_widget_get_mapped(g_orb_area) &&
-        app->launcher_window && gtk_window_is_active(GTK_WINDOW(app->launcher_window))) {
-        g_orb_t += 0.14;
-        gtk_widget_queue_draw(g_orb_area);
+    if (!gtk_widget_get_mapped(widget) || !app->launcher_window ||
+        !gtk_window_is_active(GTK_WINDOW(app->launcher_window))) {
+        g_orb_last_frame_us = 0;
+        return G_SOURCE_CONTINUE;
     }
+    gint64 now = g_get_monotonic_time();
+    if (g_orb_last_frame_us == 0) {
+        g_orb_last_frame_us = now;
+        return G_SOURCE_CONTINUE;
+    }
+    gint64 elapsed = now - g_orb_last_frame_us;
+    /* Smooth ~33 FPS cap with real delta-time -> buttery fluid motion & ultra-low CPU */
+    if (elapsed < 30000) return G_SOURCE_CONTINUE;
+    double dt = CLAMP((double)elapsed / 1000000.0, 0.0, 0.12);
+    g_orb_last_frame_us = now;
+    g_orb_t += dt * 0.95;
+    gtk_widget_queue_draw(widget);
     return G_SOURCE_CONTINUE;
 }
 
-void launcher_shutdown_previews(AppState *app) {
-    if (g_orb_timer_id) {
-        g_source_remove(g_orb_timer_id);
-        g_orb_timer_id = 0;
+static void detach_orb_area(void) {
+    if (g_orb_tick_id && g_orb_area) {
+        gtk_widget_remove_tick_callback(g_orb_area, g_orb_tick_id);
+        g_orb_tick_id = 0;
     }
+    g_orb_tick_id = 0;
     if (g_orb_area) {
         g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
         g_orb_area = NULL;
     }
-    if (g_orb_surf) {
-        cairo_surface_destroy(g_orb_surf);
-        g_orb_surf = NULL;
+    g_orb_last_frame_us = 0;
+}
+
+void launcher_shutdown_previews(AppState *app) {
+    detach_orb_area();
+    for (int i = 0; i < ORB_COUNT; i++) {
+        if (g_orb_blobs[i]) {
+            cairo_surface_destroy(g_orb_blobs[i]);
+            g_orb_blobs[i] = NULL;
+        }
     }
+    g_orb_blobs_ready = false;
     if (!app) return;
     if (app->active_previews) {
         for (guint i = 0; i < app->active_previews->len; i++) {
@@ -419,12 +447,22 @@ static void on_card_scale_slider(GtkRange *range, gpointer d) {
     static gint64 last_us = 0;
     gint64 now = g_get_monotonic_time();
     it->scale = val;
-    if (now - last_us >= 30000) {
+    if (now - last_us >= 25000) {
         last_us = now;
         char *cmd = g_strdup_printf("SCALE %s %.3f", it->id, val);
         daemon_ipc_send(c->app, cmd);
         g_free(cmd);
     }
+}
+
+static void on_card_scale_release(GtkGestureClick *g, int n_press, double x, double y, gpointer d) {
+    (void)g; (void)n_press; (void)x; (void)y;
+    ActiveCardCtx *c = d;
+    OverlayItem *it = ctx_item(c);
+    if (!it) return;
+    char *cmd = g_strdup_printf("SCALE %s %.3f", it->id, CLAMP(it->scale, 0.15, 3.5));
+    daemon_ipc_send(c->app, cmd);
+    g_free(cmd);
 }
 
 /* ---- GitHub Release Update Checker & Downloader ---- */
@@ -490,15 +528,41 @@ static void on_update_asset_done(GObject *src, GAsyncResult *res, gpointer ud) {
     g_free(u->filename); g_free(u->dest_path); g_free(u);
 }
 
+static const char *upd_json_str(JsonObject *o, const char *k) {
+    if (!o || !json_object_has_member(o, k)) return NULL;
+    JsonNode *n = json_object_get_member(o, k);
+    if (!n || !JSON_NODE_HOLDS_VALUE(n) || json_node_get_value_type(n) != G_TYPE_STRING) return NULL;
+    return json_node_get_string(n);
+}
+
+static void mark_update_available_ui(AppState *app, bool avail) {
+    if (!app) return;
+    app->update_available = avail;
+    if (app->update_btn) {
+        if (avail) gtk_widget_add_css_class(app->update_btn, "has-update");
+        else gtk_widget_remove_css_class(app->update_btn, "has-update");
+    }
+    if (app->home_update_btn) {
+        if (avail) gtk_widget_add_css_class(app->home_update_btn, "has-update");
+        else gtk_widget_remove_css_class(app->home_update_btn, "has-update");
+    }
+    if (app->home_update_label) {
+        gtk_label_set_text(GTK_LABEL(app->home_update_label),
+            T(app, avail ? STR_UPD_FOUND_SHORT : STR_BTN_CHECK_UPDATE));
+    }
+}
+
 static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
     AppState *app = (AppState *)ud;
+    bool silent = app->update_silent;
+    app->update_silent = false;
     GError *err = NULL;
     GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
     if (!bytes || err) {
         app->update_checking = false;
         if (bytes) g_bytes_unref(bytes);
         if (err) g_error_free(err);
-        if (!app->quitting) launcher_toast(app, T(app, STR_UPD_FAIL));
+        if (!app->quitting && !silent) launcher_toast(app, T(app, STR_UPD_FAIL));
         return;
     }
     gsize len = 0;
@@ -509,34 +573,39 @@ static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
         JsonNode *root = json_parser_get_root(parser);
         if (root && JSON_NODE_HOLDS_OBJECT(root)) {
             JsonObject *obj = json_node_get_object(root);
-            const char *tag = json_object_has_member(obj, "tag_name") ? json_object_get_string_member(obj, "tag_name") : NULL;
-            const char *html_url = json_object_has_member(obj, "html_url") ? json_object_get_string_member(obj, "html_url") : APP_GITHUB_URL;
+            const char *tag = upd_json_str(obj, "tag_name");
+            const char *html_url = upd_json_str(obj, "html_url");
+            if (!html_url || !html_url[0]) html_url = APP_GITHUB_URL;
             if (tag && tag[0]) {
                 handled = true;
                 if (!is_newer_version(tag, APP_VERSION)) {
                     app->update_checking = false;
-                    app->update_available = false;
-                    if (!app->quitting) {
+                    mark_update_available_ui(app, false);
+                    if (!app->quitting && !silent) {
                         char *msg = g_strdup_printf(T(app, STR_UPD_UP_TO_DATE), APP_VERSION);
                         launcher_toast(app, msg);
                         g_free(msg);
                     }
                 } else {
-                    app->update_available = true;
-                    if (app->update_btn) gtk_widget_add_css_class(app->update_btn, "has-update");
+                    mark_update_available_ui(app, true);
                     const char *dl_url = NULL;
                     const char *dl_name = NULL;
                     if (json_object_has_member(obj, "assets")) {
-                        JsonArray *assets = json_object_get_array_member(obj, "assets");
-                        guint an = assets ? json_array_get_length(assets) : 0;
-                        for (guint i = 0; i < an; i++) {
-                            JsonObject *ao = json_array_get_object_element(assets, i);
-                            if (!ao || !json_object_has_member(ao, "name") || !json_object_has_member(ao, "browser_download_url")) continue;
-                            const char *nm = json_object_get_string_member(ao, "name");
-                            if (nm && g_str_has_suffix(nm, ".AppImage")) {
-                                dl_name = nm;
-                                dl_url = json_object_get_string_member(ao, "browser_download_url");
-                                break;
+                        JsonNode *an_node = json_object_get_member(obj, "assets");
+                        if (an_node && JSON_NODE_HOLDS_ARRAY(an_node)) {
+                            JsonArray *assets = json_node_get_array(an_node);
+                            guint an = assets ? json_array_get_length(assets) : 0;
+                            for (guint i = 0; i < an; i++) {
+                                JsonNode *en = json_array_get_element(assets, i);
+                                if (!en || !JSON_NODE_HOLDS_OBJECT(en)) continue;
+                                JsonObject *ao = json_node_get_object(en);
+                                const char *nm = upd_json_str(ao, "name");
+                                const char *bu = upd_json_str(ao, "browser_download_url");
+                                if (nm && bu && g_str_has_suffix(nm, ".AppImage")) {
+                                    dl_name = nm;
+                                    dl_url = bu;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -564,9 +633,11 @@ static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
                         }
                     } else {
                         app->update_checking = false;
-                        GtkUriLauncher *ul = gtk_uri_launcher_new(html_url);
-                        gtk_uri_launcher_launch(ul, app->launcher_window ? GTK_WINDOW(app->launcher_window) : NULL, NULL, NULL, NULL);
-                        g_object_unref(ul);
+                        if (!silent) {
+                            GtkUriLauncher *ul = gtk_uri_launcher_new(html_url);
+                            gtk_uri_launcher_launch(ul, app->launcher_window ? GTK_WINDOW(app->launcher_window) : NULL, NULL, NULL, NULL);
+                            g_object_unref(ul);
+                        }
                     }
                 }
             }
@@ -576,16 +647,15 @@ static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
     g_bytes_unref(bytes);
     if (!handled) {
         app->update_checking = false;
-        if (!app->quitting) launcher_toast(app, T(app, STR_UPD_FAIL));
+        if (!app->quitting && !silent) launcher_toast(app, T(app, STR_UPD_FAIL));
     }
 }
 
-static void on_check_updates_clicked(GtkButton *b, gpointer d) {
-    (void)b;
-    AppState *app = (AppState *)d;
-    if (!app || app->update_checking || !app->soup) return;
+static void start_update_check(AppState *app, bool silent) {
+    if (!app || app->quitting || app->update_checking || !app->soup) return;
     app->update_checking = true;
-    launcher_toast(app, T(app, STR_UPD_CHECKING));
+    app->update_silent = silent;
+    if (!silent) launcher_toast(app, T(app, STR_UPD_CHECKING));
     SoupMessage *msg = soup_message_new("GET", APP_RELEASES_API);
     if (!msg) { app->update_checking = false; return; }
     SoupMessageHeaders *hdrs = soup_message_get_request_headers(msg);
@@ -593,6 +663,19 @@ static void on_check_updates_clicked(GtkButton *b, gpointer d) {
     soup_message_headers_append(hdrs, "User-Agent", "gifanima/" APP_VERSION);
     soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT, NULL, on_update_check_done, app);
     g_object_unref(msg);
+}
+
+static void on_check_updates_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    start_update_check((AppState *)d, false);
+}
+
+static gboolean on_startup_auto_update_cb(gpointer d) {
+    AppState *app = (AppState *)d;
+    if (app && !app->quitting && app->settings.auto_update) {
+        start_update_check(app, true);
+    }
+    return G_SOURCE_REMOVE;
 }
 
 static void on_open_github_clicked(GtkButton *b, gpointer d) {
@@ -690,6 +773,9 @@ void launcher_refresh_active(AppState *app) {
         gtk_widget_set_tooltip_text(slider, T(app, STR_TT_SLIDER));
         g_object_set_data(G_OBJECT(slider), "pct-lbl", pct_badge);
         g_signal_connect_data(slider, "value-changed", G_CALLBACK(on_card_scale_slider), active_ctx_new(app, it->id), active_ctx_free, 0);
+        GtkGesture *sg = gtk_gesture_click_new();
+        g_signal_connect_data(sg, "released", G_CALLBACK(on_card_scale_release), active_ctx_new(app, it->id), active_ctx_free, 0);
+        gtk_widget_add_controller(slider, GTK_EVENT_CONTROLLER(sg));
         gtk_box_append(GTK_BOX(sz_row), slider);
         gtk_box_append(GTK_BOX(card), sz_row);
 
@@ -1077,7 +1163,8 @@ static void on_category_pill_clicked(GtkButton *b, gpointer user_data) {
     if (!app || app->quitting) return;
     const char *cat = g_object_get_data(G_OBJECT(b), "cat");
     if (!cat || !cat[0]) return;
-    if (app->online_search_entry && app->online_source == ONLINE_SRC_SAFEBOORU) {
+    if (app->online_search_entry &&
+        (app->online_source == ONLINE_SRC_SAFEBOORU || app->online_source == ONLINE_SRC_DANBOORU)) {
         gtk_editable_set_text(GTK_EDITABLE(app->online_search_entry), "");
     }
     online_fetch_catalog(app, app->online_source, cat, false);
@@ -1091,26 +1178,25 @@ void launcher_online_update_pills(AppState *app) {
         gtk_widget_get_first_child(app->online_category_box) == NULL) {
         GtkWidget *child;
         while ((child = gtk_widget_get_first_child(app->online_category_box)) != NULL) {
-            gtk_flow_box_remove(GTK_FLOW_BOX(app->online_category_box), child);
+            gtk_box_remove(GTK_BOX(app->online_category_box), child);
         }
         int count = 0;
         const char *const *cats = online_get_categories(app->online_source, &count);
         for (int i = 0; i < count; i++) {
             GtkWidget *btn = gtk_button_new_with_label(cats[i]);
             gtk_widget_add_css_class(btn, "gifanima-pill-btn");
+            gtk_widget_set_valign(btn, GTK_ALIGN_CENTER);
             g_object_set_data_full(G_OBJECT(btn), "cat", g_strdup(cats[i]), g_free);
             g_signal_connect(btn, "clicked", G_CALLBACK(on_category_pill_clicked), app);
-            gtk_flow_box_insert(GTK_FLOW_BOX(app->online_category_box), btn, -1);
+            gtk_box_append(GTK_BOX(app->online_category_box), btn);
         }
         app->online_pills_source = (int)app->online_source;
     }
 
     /* Update active CSS state in-place */
-    for (GtkWidget *fc = gtk_widget_get_first_child(app->online_category_box);
-         fc != NULL;
-         fc = gtk_widget_get_next_sibling(fc)) {
-        GtkWidget *btn = gtk_flow_box_child_get_child(GTK_FLOW_BOX_CHILD(fc));
-        if (!btn) continue;
+    for (GtkWidget *btn = gtk_widget_get_first_child(app->online_category_box);
+         btn != NULL;
+         btn = gtk_widget_get_next_sibling(btn)) {
         const char *cat = g_object_get_data(G_OBJECT(btn), "cat");
         if (cat_matches(app, cat)) gtk_widget_add_css_class(btn, "active");
         else gtk_widget_remove_css_class(btn, "active");
@@ -1315,13 +1401,15 @@ static void on_source_changed(GObject *obj, GParamSpec *pspec, gpointer d) {
     (void)pspec;
     AppState *app = d;
     guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
-    OnlineSource src = (OnlineSource)CLAMP((int)sel, 0, 5);
+    OnlineSource src = (OnlineSource)CLAMP((int)sel, 0, 7);
     if (app->online_search_entry) {
-        gtk_widget_set_visible(app->online_search_entry, src == ONLINE_SRC_SAFEBOORU);
+        bool can_search = (src == ONLINE_SRC_SAFEBOORU || src == ONLINE_SRC_DANBOORU);
+        gtk_widget_set_sensitive(app->online_search_entry, can_search);
+        gtk_widget_set_opacity(app->online_search_entry, can_search ? 1.0 : 0.45);
     }
     int n = 0;
     const char *const *cats = online_get_categories(src, &n);
-    const char *first = (n > 0) ? cats[0] : "Chibi PNG";
+    const char *first = (n > 0) ? cats[0] : "Chibi Transparente";
     online_fetch_catalog(app, src, first, false);
 }
 
@@ -1329,7 +1417,25 @@ static void on_online_search_activate(GtkEntry *entry, gpointer d) {
     AppState *app = d;
     const char *q = gtk_editable_get_text(GTK_EDITABLE(entry));
     if (!q || !q[0]) return;
-    online_fetch_catalog(app, ONLINE_SRC_SAFEBOORU, q, false);
+    OnlineSource target = (app->online_source == ONLINE_SRC_DANBOORU) ? ONLINE_SRC_DANBOORU : ONLINE_SRC_SAFEBOORU;
+    online_fetch_catalog(app, target, q, false);
+}
+
+static gboolean on_cat_scroll_wheel(GtkEventControllerScroll *ctrl, double dx, double dy, gpointer d) {
+    (void)ctrl; (void)dx;
+    GtkScrolledWindow *sw = GTK_SCROLLED_WINDOW(d);
+    if (!sw) return FALSE;
+    GtkAdjustment *adj = gtk_scrolled_window_get_hadjustment(sw);
+    if (!adj) return FALSE;
+    double step = dy * 64.0;
+    double v = gtk_adjustment_get_value(adj) + step;
+    double lo = gtk_adjustment_get_lower(adj);
+    double hi = gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj);
+    if (hi > lo) {
+        gtk_adjustment_set_value(adj, CLAMP(v, lo, hi));
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void on_online_refresh(GtkButton *b, gpointer d) {
@@ -1409,6 +1515,32 @@ static void on_sw_autostart(GObject *obj, GParamSpec *p, gpointer d) {
     app->settings.autostart = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     config_apply_autostart(app);
     notify_daemon_settings(app);
+}
+static void on_sw_autoupdate_row(GObject *obj, GParamSpec *p, gpointer d) {
+    (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
+    app->settings.auto_update = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
+    notify_daemon_settings(app);
+}
+static void on_sw_autoupdate_popover(GObject *obj, GParamSpec *p, gpointer d) {
+    (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
+    bool v = gtk_switch_get_active(GTK_SWITCH(obj));
+    if (app->settings.auto_update == v) return;
+    app->settings.auto_update = v;
+    if (app->auto_update_switch_row) {
+        app->rebuilding_ui = true;
+        adw_switch_row_set_active(ADW_SWITCH_ROW(app->auto_update_switch_row), v);
+        app->rebuilding_ui = false;
+    }
+    notify_daemon_settings(app);
+    if (v && !app->update_checking) start_update_check(app, false);
+}
+static void on_home_upd_check_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    GtkWidget *pop = g_object_get_data(G_OBJECT(b), "pop");
+    if (pop) gtk_popover_popdown(GTK_POPOVER(pop));
+    start_update_check((AppState *)d, false);
 }
 static void on_theme_changed(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
@@ -1563,13 +1695,17 @@ static GtkWidget *build_active_page(AppState *app) {
         }
         g_free(mascot_path);
     } else {
-        char *ic128 = config_find_asset(app, "icons/hicolor/128x128/apps/gifanima.png");
-        if (ic128 || app->icon_path) {
-            GtkWidget *img = gtk_image_new_from_file(ic128 ? ic128 : app->icon_path);
-            gtk_image_set_pixel_size(GTK_IMAGE(img), 128);
-            gtk_box_append(GTK_BOX(empty), img);
+        char *ic512 = config_find_asset(app, "icons/hicolor/512x512/apps/gifanima.png");
+        if (ic512 || app->icon_path) {
+            GdkTexture *tex = gdk_texture_new_from_filename(ic512 ? ic512 : app->icon_path, NULL);
+            if (tex) {
+                GtkWidget *img = gtk_image_new_from_paintable(GDK_PAINTABLE(tex));
+                gtk_image_set_pixel_size(GTK_IMAGE(img), 128);
+                gtk_box_append(GTK_BOX(empty), img);
+                g_object_unref(tex);
+            }
         }
-        g_free(ic128);
+        g_free(ic512);
     }
 
     GtkWidget *etitle = gtk_label_new(T(app, STR_EMPTY_TITLE));
@@ -1660,49 +1796,62 @@ static GtkWidget *build_library_page(AppState *app) {
 }
 
 static GtkWidget *build_online_page(AppState *app) {
-    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    GtkWidget *outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_start(outer, 24);
     gtk_widget_set_margin_end(outer, 24);
-    gtk_widget_set_margin_top(outer, 20);
-    gtk_widget_set_margin_bottom(outer, 20);
-
-    GtkWidget *trailing = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    const char *sources[] = {
-        "Safebooru (GIF + Personagens)",
-        "Danbooru (GIF Animado SFW)",
-        "nekos.best (Reações & Dança)",
-        "Chibi Showcase (LofiBot GIF)",
-        "OtakuGIFs (Comédia & Ação)",
-        "Kawaii.red (GIFs Anime)",
-        NULL
-    };
-    app->online_source_dropdown = gtk_drop_down_new_from_strings(sources);
-    g_signal_connect(app->online_source_dropdown, "notify::selected", G_CALLBACK(on_source_changed), app);
-    gtk_box_append(GTK_BOX(trailing), app->online_source_dropdown);
-
-    GtkWidget *ref_btn = gtk_button_new_from_icon_name("view-refresh-symbolic");
-    gtk_widget_set_tooltip_text(ref_btn, T(app, STR_ONL_REFRESH_TT));
-    g_signal_connect(ref_btn, "clicked", G_CALLBACK(on_online_refresh), app);
-    gtk_box_append(GTK_BOX(trailing), ref_btn);
+    gtk_widget_set_margin_top(outer, 18);
+    gtk_widget_set_margin_bottom(outer, 18);
 
     gtk_box_append(GTK_BOX(outer), make_page_header(
         T(app, STR_ONL_TITLE),
         T(app, STR_ONL_SUB),
-        trailing));
+        NULL));
 
-    /* Custom tag search for Safebooru */
+    /* Unified compact M3 toolbar: Search + Source selector + Refresh */
+    GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_add_css_class(toolbar, "gifanima-online-toolbar");
+
     app->online_search_entry = gtk_search_entry_new();
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(app->online_search_entry), T(app, STR_ONL_SEARCH));
+    gtk_widget_set_hexpand(app->online_search_entry, TRUE);
     g_signal_connect(app->online_search_entry, "activate", G_CALLBACK(on_online_search_activate), app);
-    gtk_box_append(GTK_BOX(outer), app->online_search_entry);
+    gtk_box_append(GTK_BOX(toolbar), app->online_search_entry);
 
-    /* Category pills */
-    app->online_category_box = gtk_flow_box_new();
-    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(app->online_category_box), GTK_SELECTION_NONE);
-    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(app->online_category_box), 6);
-    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(app->online_category_box), 6);
-    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(app->online_category_box), 12);
-    gtk_box_append(GTK_BOX(outer), app->online_category_box);
+    const char *sources[] = {
+        "Safebooru (Chibi + Anime)",
+        "Danbooru (SFW Animado)",
+        "nekos.best (Reações & Dança)",
+        "Chibi Showcase (LofiBot)",
+        "OtakuGIFs (Comédia & Ação)",
+        "Kawaii.red (GIFs Anime)",
+        "PurrBot (Cute & Reações)",
+        "nekos.life (Reações GIF)",
+        NULL
+    };
+    app->online_source_dropdown = gtk_drop_down_new_from_strings(sources);
+    gtk_widget_set_size_request(app->online_source_dropdown, 224, -1);
+    g_signal_connect(app->online_source_dropdown, "notify::selected", G_CALLBACK(on_source_changed), app);
+    gtk_box_append(GTK_BOX(toolbar), app->online_source_dropdown);
+
+    GtkWidget *ref_btn = gtk_button_new_from_icon_name("view-refresh-symbolic");
+    gtk_widget_add_css_class(ref_btn, "flat");
+    gtk_widget_set_tooltip_text(ref_btn, T(app, STR_ONL_REFRESH_TT));
+    g_signal_connect(ref_btn, "clicked", G_CALLBACK(on_online_refresh), app);
+    gtk_box_append(GTK_BOX(toolbar), ref_btn);
+    gtk_box_append(GTK_BOX(outer), toolbar);
+
+    /* Sleek single-line horizontally scrollable category pill bar */
+    GtkWidget *cat_scroll = gtk_scrolled_window_new();
+    gtk_widget_add_css_class(cat_scroll, "gifanima-cat-scroll");
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(cat_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(cat_scroll), TRUE);
+    app->online_category_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_margin_bottom(app->online_category_box, 4);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(cat_scroll), app->online_category_box);
+    GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    g_signal_connect(wheel, "scroll", G_CALLBACK(on_cat_scroll_wheel), cat_scroll);
+    gtk_widget_add_controller(cat_scroll, wheel);
+    gtk_box_append(GTK_BOX(outer), cat_scroll);
 
     /* Status / loading bar */
     app->online_status_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
@@ -1826,6 +1975,14 @@ static GtkWidget *build_settings_page(AppState *app) {
     g_signal_connect(sw_auto, "notify::active", G_CALLBACK(on_sw_autostart), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_auto);
 
+    GtkWidget *sw_autoupd = adw_switch_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_autoupd), T(app, STR_SET_AUTO_UPDATE));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_autoupd), T(app, STR_SET_AUTO_UPDATE_SUB));
+    adw_switch_row_set_active(ADW_SWITCH_ROW(sw_autoupd), app->settings.auto_update);
+    g_signal_connect(sw_autoupd, "notify::active", G_CALLBACK(on_sw_autoupdate_row), app);
+    app->auto_update_switch_row = sw_autoupd;
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_sys), sw_autoupd);
+
     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(g_sys));
 
     /* Comportamento do Overlay */
@@ -1879,15 +2036,15 @@ static GtkWidget *build_about_page(AppState *app) {
     GtkWidget *sp = adw_status_page_new();
     adw_status_page_set_title(ADW_STATUS_PAGE(sp), T(app, STR_ABOUT_TITLE));
     adw_status_page_set_description(ADW_STATUS_PAGE(sp), T(app, STR_ABOUT_DESC_LINUX));
-    char *ic128 = config_find_asset(app, "icons/hicolor/128x128/apps/gifanima.png");
-    if (ic128 || app->icon_path) {
-        GdkTexture *tex = gdk_texture_new_from_filename(ic128 ? ic128 : app->icon_path, NULL);
+    char *ic512 = config_find_asset(app, "icons/hicolor/512x512/apps/gifanima.png");
+    if (ic512 || app->icon_path) {
+        GdkTexture *tex = gdk_texture_new_from_filename(ic512 ? ic512 : app->icon_path, NULL);
         if (tex) {
             adw_status_page_set_paintable(ADW_STATUS_PAGE(sp), GDK_PAINTABLE(tex));
             g_object_unref(tex);
         }
     }
-    g_free(ic128);
+    g_free(ic512);
 
     GtkWidget *ab_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
     gtk_widget_set_halign(ab_btns, GTK_ALIGN_CENTER);
@@ -2049,24 +2206,26 @@ static GtkWidget *build_launcher_content(AppState *app) {
     gtk_widget_set_halign(sidebar, GTK_ALIGN_START);
 
     GtkWidget *side_hdr = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    gtk_widget_set_margin_start(side_hdr, 16);
-    gtk_widget_set_margin_end(side_hdr, 16);
-    gtk_widget_set_margin_top(side_hdr, 16);
-    gtk_widget_set_margin_bottom(side_hdr, 14);
-    char *ic48 = config_find_asset(app, "icons/hicolor/48x48/apps/gifanima.png");
-    if (ic48 || app->icon_path) {
-        GdkTexture *tex = gdk_texture_new_from_filename(ic48 ? ic48 : app->icon_path, NULL);
+    gtk_widget_set_margin_start(side_hdr, 14);
+    gtk_widget_set_margin_end(side_hdr, 14);
+    gtk_widget_set_margin_top(side_hdr, 14);
+    gtk_widget_set_margin_bottom(side_hdr, 10);
+    char *ic256 = config_find_asset(app, "icons/hicolor/256x256/apps/gifanima.png");
+    if (ic256 || app->icon_path) {
+        GdkTexture *tex = gdk_texture_new_from_filename(ic256 ? ic256 : app->icon_path, NULL);
         if (tex) {
+            /* High-res 256x256 texture rendered strictly at 52x52 logical px = razor sharp at 1x/1.5x/2x HiDPI! */
             GtkWidget *ic = gtk_image_new_from_paintable(GDK_PAINTABLE(tex));
-            gtk_image_set_pixel_size(GTK_IMAGE(ic), 50);
-            gtk_widget_set_size_request(ic, 50, 50);
+            gtk_image_set_pixel_size(GTK_IMAGE(ic), 52);
+            gtk_widget_set_size_request(ic, 52, 52);
             gtk_widget_set_hexpand(ic, FALSE);
             gtk_widget_set_vexpand(ic, FALSE);
+            gtk_widget_set_valign(ic, GTK_ALIGN_CENTER);
             gtk_box_append(GTK_BOX(side_hdr), ic);
             g_object_unref(tex);
         }
     }
-    g_free(ic48);
+    g_free(ic256);
     GtkWidget *bt = gtk_box_new(GTK_ORIENTATION_VERTICAL, 1);
     GtkWidget *btitle = gtk_label_new("gifanima");
     gtk_label_set_xalign(GTK_LABEL(btitle), 0.0f);
@@ -2115,17 +2274,18 @@ static GtkWidget *build_launcher_content(AppState *app) {
     g_signal_connect(app->nav_list, "row-selected", G_CALLBACK(on_nav_selected), app);
     gtk_box_append(GTK_BOX(sidebar), app->nav_list);
 
-    /* Sidebar footer with GitHub link + Quit button */
-    GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    /* Sidebar footer with GitHub link + Quit button (generous bottom room so never clipped) */
+    GtkWidget *foot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
     gtk_widget_set_margin_start(foot, 12);
     gtk_widget_set_margin_end(foot, 12);
-    gtk_widget_set_margin_bottom(foot, 12);
+    gtk_widget_set_margin_top(foot, 4);
+    gtk_widget_set_margin_bottom(foot, 18);
 
     GtkWidget *ghbtn = gtk_button_new();
     GtkWidget *ghrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(ghrow, GTK_ALIGN_CENTER);
     GtkWidget *ghic = gtk_image_new_from_icon_name("gifanima-github-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(ghic), 17);
+    gtk_image_set_pixel_size(GTK_IMAGE(ghic), 16);
     gtk_box_append(GTK_BOX(ghrow), ghic);
     gtk_box_append(GTK_BOX(ghrow), gtk_label_new(T(app, STR_BTN_GITHUB)));
     gtk_button_set_child(GTK_BUTTON(ghbtn), ghrow);
@@ -2135,31 +2295,16 @@ static GtkWidget *build_launcher_content(AppState *app) {
     g_signal_connect(ghbtn, "clicked", G_CALLBACK(on_open_github_clicked), app);
     gtk_box_append(GTK_BOX(foot), ghbtn);
 
-    GtkWidget *updbtn = gtk_button_new();
-    GtkWidget *updrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_set_halign(updrow, GTK_ALIGN_CENTER);
-    GtkWidget *updic = gtk_image_new_from_icon_name("gifanima-update-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(updic), 14);
-    gtk_box_append(GTK_BOX(updrow), updic);
-    gtk_box_append(GTK_BOX(updrow), gtk_label_new(T(app, STR_BTN_CHECK_UPDATE)));
-    gtk_button_set_child(GTK_BUTTON(updbtn), updrow);
-    gtk_widget_add_css_class(updbtn, "gifanima-update-btn");
-    if (app->update_available) gtk_widget_add_css_class(updbtn, "has-update");
-    gtk_widget_set_tooltip_text(updbtn, T(app, STR_UPD_CHECKING));
-    gtk_widget_set_hexpand(updbtn, TRUE);
-    g_signal_connect(updbtn, "clicked", G_CALLBACK(on_check_updates_clicked), app);
-    app->update_btn = updbtn;
-    gtk_box_append(GTK_BOX(foot), updbtn);
-
     GtkWidget *qbtn = gtk_button_new();
-    GtkWidget *qrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *qrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
     gtk_widget_set_halign(qrow, GTK_ALIGN_CENTER);
     GtkWidget *qic = gtk_image_new_from_icon_name("gifanima-quit-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(qic), 16);
+    gtk_image_set_pixel_size(GTK_IMAGE(qic), 15);
     gtk_box_append(GTK_BOX(qrow), qic);
     gtk_box_append(GTK_BOX(qrow), gtk_label_new(T(app, STR_BTN_QUIT)));
     gtk_button_set_child(GTK_BUTTON(qbtn), qrow);
     gtk_widget_add_css_class(qbtn, "flat");
+    gtk_widget_add_css_class(qbtn, "gifanima-quit-btn");
     gtk_widget_set_hexpand(qbtn, TRUE);
     g_signal_connect_swapped(qbtn, "clicked", G_CALLBACK(launcher_quit), app);
     gtk_box_append(GTK_BOX(foot), qbtn);
@@ -2174,6 +2319,54 @@ static GtkWidget *build_launcher_content(AppState *app) {
     GtkWidget *hbar = adw_header_bar_new();
     adw_header_bar_set_show_title(ADW_HEADER_BAR(hbar), FALSE);
     adw_header_bar_set_decoration_layout(ADW_HEADER_BAR(hbar), ":minimize,maximize,close");
+
+    /* Discreet icon-only Updates button tucked into the top-right corner with Auto-Update popover */
+    GtkWidget *upd_menu_btn = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(upd_menu_btn), "gifanima-update-symbolic");
+    gtk_widget_add_css_class(upd_menu_btn, "gifanima-corner-upd-btn");
+    if (app->update_available) gtk_widget_add_css_class(upd_menu_btn, "has-update");
+    gtk_widget_set_tooltip_text(upd_menu_btn, T(app, app->update_available ? STR_UPD_FOUND_SHORT : STR_UPD_CHECK_NOW));
+    app->home_update_btn = upd_menu_btn;
+    app->home_update_label = NULL;
+
+    GtkWidget *upd_pop = gtk_popover_new();
+    gtk_widget_add_css_class(upd_pop, "gifanima-menu");
+    GtkWidget *up_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_margin_start(up_box, 10);
+    gtk_widget_set_margin_end(up_box, 10);
+    gtk_widget_set_margin_top(up_box, 8);
+    gtk_widget_set_margin_bottom(up_box, 8);
+    gtk_widget_set_size_request(up_box, 232, -1);
+
+    char *ver_txt = g_strdup_printf(T(app, STR_UPD_MENU_VER), APP_VERSION);
+    GtkWidget *ver_lbl = gtk_label_new(ver_txt);
+    g_free(ver_txt);
+    gtk_label_set_xalign(GTK_LABEL(ver_lbl), 0.0f);
+    gtk_widget_add_css_class(ver_lbl, "gifanima-card-title");
+    gtk_box_append(GTK_BOX(up_box), ver_lbl);
+
+    GtkWidget *up_now_btn = gtk_button_new_with_label(T(app, STR_UPD_CHECK_NOW));
+    gtk_widget_add_css_class(up_now_btn, "suggested-action");
+    g_object_set_data(G_OBJECT(up_now_btn), "pop", upd_pop);
+    g_signal_connect(up_now_btn, "clicked", G_CALLBACK(on_home_upd_check_clicked), app);
+    gtk_box_append(GTK_BOX(up_box), up_now_btn);
+
+    GtkWidget *up_auto_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    GtkWidget *up_auto_lbl = gtk_label_new(T(app, STR_UPD_AUTO_LABEL));
+    gtk_label_set_xalign(GTK_LABEL(up_auto_lbl), 0.0f);
+    gtk_widget_set_hexpand(up_auto_lbl, TRUE);
+    GtkWidget *up_auto_sw = gtk_switch_new();
+    gtk_widget_set_valign(up_auto_sw, GTK_ALIGN_CENTER);
+    gtk_switch_set_active(GTK_SWITCH(up_auto_sw), app->settings.auto_update);
+    g_signal_connect(up_auto_sw, "notify::active", G_CALLBACK(on_sw_autoupdate_popover), app);
+    gtk_box_append(GTK_BOX(up_auto_row), up_auto_lbl);
+    gtk_box_append(GTK_BOX(up_auto_row), up_auto_sw);
+    gtk_box_append(GTK_BOX(up_box), up_auto_row);
+
+    gtk_popover_set_child(GTK_POPOVER(upd_pop), up_box);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(upd_menu_btn), upd_pop);
+    adw_header_bar_pack_end(ADW_HEADER_BAR(hbar), upd_menu_btn);
+
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(right), hbar);
 
     app->view_stack = ADW_VIEW_STACK(adw_view_stack_new());
@@ -2187,18 +2380,17 @@ static GtkWidget *build_launcher_content(AppState *app) {
 
     gtk_box_append(GTK_BOX(root_hbox), right);
 
-    /* Wrap entire launcher content over the animated blurred pink orb background */
+    /* Wrap entire launcher content over the smooth pre-rendered radial pink background */
     GtkWidget *bg_overlay = gtk_overlay_new();
     GtkWidget *orb_area = gtk_drawing_area_new();
     gtk_widget_set_hexpand(orb_area, TRUE);
     gtk_widget_set_vexpand(orb_area, TRUE);
     gtk_widget_set_can_target(orb_area, FALSE);
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(orb_area), draw_ambient_pink_orb, app, NULL);
-    if (g_orb_area) {
-        g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
-    }
+    detach_orb_area();
     g_orb_area = orb_area;
     g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
+    g_orb_tick_id = gtk_widget_add_tick_callback(orb_area, on_orb_tick_cb, app, NULL);
     gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
     gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
     gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
@@ -2217,7 +2409,8 @@ void launcher_rebuild_ui(AppState *app) {
     clear_flow_and_previews(NULL, app->library_previews);
     clear_flow_and_previews(NULL, app->online_previews);
     app->active_flow = app->library_flow = app->online_flow = NULL;
-    app->idle_switch_row = app->update_btn = NULL;
+    app->idle_switch_row = app->auto_update_switch_row = app->update_btn = NULL;
+    app->home_update_btn = app->home_update_label = NULL;
     app->online_pills_source = -1;
     app->library_loaded = false;
 
@@ -2256,11 +2449,13 @@ void launcher_build(AppState *app) {
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), GTK_WIDGET(app->toast_overlay));
     app->rebuilding_ui = false;
 
-    if (g_orb_timer_id) g_source_remove(g_orb_timer_id);
-    g_orb_timer_id = g_timeout_add(220, on_orb_tick, app);
-
     /* Initial selection — defer heavy library decoding until user opens Biblioteca tab! */
     GtkListBoxRow *first = gtk_list_box_get_row_at_index(GTK_LIST_BOX(app->nav_list), 0);
     if (first) gtk_list_box_select_row(GTK_LIST_BOX(app->nav_list), first);
     launcher_refresh_active(app);
+
+    /* Quiet background auto-update check when user enabled automatic updates */
+    if (app->settings.auto_update) {
+        g_timeout_add(2500, on_startup_auto_update_cb, app);
+    }
 }

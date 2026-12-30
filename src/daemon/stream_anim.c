@@ -391,11 +391,11 @@ static uint32_t *decode_png_mem(const uint8_t *bytes, size_t len, int *out_w, in
     if (!png) return NULL;
     png_infop info = png_create_info_struct(png);
     if (!info) { png_destroy_read_struct(&png, NULL, NULL); return NULL; }
-    png_bytep *rows = NULL;
-    uint8_t *buf = NULL;
-    uint32_t *px = NULL;
+    png_bytep * volatile rows = NULL;
+    uint8_t * volatile buf = NULL;
+    uint32_t * volatile px = NULL;
     if (setjmp(png_jmpbuf(png))) {
-        free(buf); free(rows); free(px);
+        free((void *)buf); free((void *)rows); free((void *)px);
         png_destroy_read_struct(&png, &info, NULL);
         return NULL;
     }

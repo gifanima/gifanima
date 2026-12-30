@@ -200,6 +200,13 @@ typedef enum {
     STR_TOAST_DL_PC_OK,
     STR_TOAST_DL_PC_FAIL,
 
+    STR_SET_AUTO_UPDATE,
+    STR_SET_AUTO_UPDATE_SUB,
+    STR_UPD_MENU_VER,
+    STR_UPD_CHECK_NOW,
+    STR_UPD_AUTO_LABEL,
+    STR_UPD_FOUND_SHORT,
+
     STR_COUNT
 } StrId;
 
@@ -257,8 +264,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Abrir pasta", "Importar GIF / PNG", "Buscar na biblioteca local...",
         "Nenhum GIF salvo ainda", "Importe arquivos .gif ou .png do computador ou baixe da aba Online.",
         "Adicionar à Tela", "Excluir da biblioteca", "Carregando biblioteca...",
-        "Repositório Online", "GIFs e APNGs animados de anime de 6 fontes públicas (SFW)",
-        "Atualizar galeria", "Buscar personagem/tag no Safebooru (ex: naruto, frieren, bocchi) + Enter...",
+        "Repositório Online", "GIFs e APNGs animados de anime de 8 fontes públicas (SFW)",
+        "Atualizar galeria", "Buscar personagem ou tag (ex: naruto, frieren, bocchi, chibi) + Enter...",
         "Buscando GIFs online...", "Nenhum item encontrado. Tente outra tag ou clique em Atualizar.",
         "Carregar mais GIFs", "Adicionar", "Substituir", "Salvar na Biblioteca", "Indisponível", "Carregando...",
         "Sistema e Bandeja", "O gifanima continua na bandeja do sistema para manter os GIFs ativos.",
@@ -279,8 +286,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Outros formatos são filtrados para manter leveza e transparência.",
         "As preferências são salvas em %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Versão 2.7.0 • Motor Wayland de baixo consumo + AppImage Linux\nGIFs animados transparentes, modo Desktop ou Overlay.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.",
-        "Versão 2.7.0 • Executável nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes no desktop ou acima das janelas.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red e LofiBot.",
+        "Versão 2.8.0 • Motor Wayland de baixo consumo + AppImage Linux\nGIFs animados transparentes, modo Desktop ou Overlay.\n\n8 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot e nekos.life.",
+        "Versão 2.8.0 • Executável nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes no desktop ou acima das janelas.\n\n8 Fontes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life e LofiBot.",
         "Abrir repositório no GitHub",
         "Tocar", "Pausar", "Travado", "Travar", "Topo", "Fundo", "Espelhar",
         "Tamanho", "Opacidade", "Velocidade", "Centralizar",
@@ -305,7 +312,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Você já está na versão mais recente (v%s)", "Nova versão v%s encontrada! Baixando...",
         "Baixando atualização do GitHub...", "Atualização salva em Downloads: %s",
         "Não foi possível verificar atualizações",
-        "Baixar GIF para o computador", "GIF salvo em Downloads: %s", "Erro ao salvar GIF em Downloads"
+        "Baixar GIF para o computador", "GIF salvo em Downloads: %s", "Erro ao salvar GIF em Downloads",
+        "Atualização automática", "Verifica novas versões no GitHub ao iniciar o app", "Versão atual: v%s", "Procurar atualizações", "Atualização automática", "Nova versão!"
     },
     /* ===== en ===== */
     {
@@ -325,8 +333,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Open folder", "Import GIF / PNG", "Search local library...",
         "No saved GIFs yet", "Import .gif or .png files from your PC or download from the Online tab.",
         "Add to Screen", "Delete from library", "Loading library...",
-        "Online Gallery", "Animated anime GIFs and APNGs from 6 public sources (SFW)",
-        "Refresh gallery", "Search character/tag on Safebooru (e.g. naruto, frieren, bocchi) + Enter...",
+        "Online Gallery", "Animated anime GIFs and APNGs from 8 public sources (SFW)",
+        "Refresh gallery", "Search character or tag (e.g. naruto, frieren, bocchi, chibi) + Enter...",
         "Fetching online GIFs...", "No items found. Try another tag or click Refresh.",
         "Load more GIFs", "Add", "Replace", "Save to Library", "Unavailable", "Loading...",
         "System & Tray", "gifanima stays in the system tray to keep your GIFs running.",
@@ -347,8 +355,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Other formats are filtered out to keep memory low and transparency crisp.",
         "Settings are saved to %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Version 2.7.0 • Low-RAM Wayland Engine + Linux AppImage\nTransparent animated GIFs in Desktop or Overlay mode.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs and Kawaii.red.",
-        "Version 2.7.0 • Native Win32 + GDI+ + WinHTTP executable\nTransparent animated GIFs on desktop or above windows.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red and LofiBot.",
+        "Version 2.8.0 • Low-RAM Wayland Engine + Linux AppImage\nTransparent animated GIFs in Desktop or Overlay mode.\n\n8 Sources: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot and nekos.life.",
+        "Version 2.8.0 • Native Win32 + GDI+ + WinHTTP executable\nTransparent animated GIFs on desktop or above windows.\n\n8 Sources: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life and LofiBot.",
         "Open repository on GitHub",
         "Play", "Pause", "Locked", "Lock", "Top", "Desk", "Flip",
         "Size", "Opacity", "Speed", "Center",
@@ -373,7 +381,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "You are on the latest version (v%s)", "Update v%s found! Downloading...",
         "Downloading update from GitHub...", "Update saved to Downloads: %s",
         "Could not check for updates",
-        "Download GIF to computer", "GIF saved to Downloads: %s", "Failed to save GIF to Downloads"
+        "Download GIF to computer", "GIF saved to Downloads: %s", "Failed to save GIF to Downloads",
+        "Automatic updates", "Check GitHub for new releases on startup", "Current version: v%s", "Check for updates", "Automatic updates", "Update ready!"
     },
     /* ===== es ===== */
     {
@@ -393,7 +402,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Abrir carpeta", "Importar GIF / PNG", "Buscar en biblioteca local...",
         "Aún no hay GIFs guardados", "Importa archivos .gif o .png o descárgalos desde la pestaña En Línea.",
         "Añadir a Pantalla", "Eliminar de biblioteca", "Cargando biblioteca...",
-        "Galería en Línea", "GIFs y APNGs de anime de 6 fuentes públicas (SFW)",
+        "Galería en Línea", "GIFs y APNGs de anime de 8 fuentes públicas (SFW)",
         "Actualizar galería", "Buscar personaje/tag en Safebooru (ej: naruto, frieren, bocchi) + Enter...",
         "Buscando GIFs en línea...", "No se encontraron resultados. Prueba otra etiqueta.",
         "Cargar más GIFs", "Añadir", "Reemplazar", "Guardar en Biblioteca", "No disponible", "Cargando...",
@@ -415,8 +424,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Otros formatos se filtran para mantener bajo consumo y transparencia.",
         "La configuración se guarda en %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Versión 2.6.0 • Motor Wayland ligero + AppImage Linux\nGIFs animados transparentes en modo Escritorio u Overlay.\n\n6 Fuentes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs y Kawaii.red.",
-        "Versión 2.6.0 • Ejecutable nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes en el escritorio o encima de ventanas.\n\n6 Fuentes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red y LofiBot.",
+        "Versión 2.8.0 • Motor Wayland ligero + AppImage Linux\nGIFs animados transparentes en modo Escritorio u Overlay.\n\n8 Fuentes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot y nekos.life.",
+        "Versión 2.8.0 • Ejecutable nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes en el escritorio o encima de ventanas.\n\n8 Fuentes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life y LofiBot.",
         "Abrir repositorio en GitHub",
         "Play", "Pausar", "Fijado", "Fijar", "Arriba", "Fondo", "Espejo",
         "Tamaño", "Opacidad", "Velocidad", "Centrar",
@@ -441,7 +450,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Ya tienes la última versión (v%s)", "Nueva versión v%s encontrada! Descargando...",
         "Descargando actualización de GitHub...", "Actualización guardada en Descargas: %s",
         "No se pudo verificar actualizaciones",
-        "Descargar GIF al equipo", "GIF guardado en Descargas: %s", "Error al guardar GIF en Descargas"
+        "Descargar GIF al equipo", "GIF guardado en Descargas: %s", "Error al guardar GIF en Descargas",
+        "Actualización automática", "Buscar nuevas versiones en GitHub al iniciar", "Versión actual: v%s", "Buscar actualizaciones", "Actualización automática", "¡Nueva versión!"
     },
     /* ===== fr ===== */
     {
@@ -461,7 +471,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Ouvrir dossier", "Importer GIF / PNG", "Rechercher dans la bibliothèque...",
         "Aucun GIF enregistré", "Importez des fichiers .gif/.png ou téléchargez depuis En ligne.",
         "Afficher à l'écran", "Supprimer", "Chargement...",
-        "Galerie en ligne", "GIFs et APNGs animés depuis 6 sources publiques (SFW)",
+        "Galerie en ligne", "GIFs et APNGs animés depuis 8 sources publiques (SFW)",
         "Actualiser", "Rechercher sur Safebooru (ex : naruto, frieren, bocchi) + Entrée...",
         "Recherche en cours...", "Aucun résultat. Essayez un autre tag ou Actualiser.",
         "Charger plus", "Ajouter", "Remplacer", "Enregistrer", "Indisponible", "Chargement...",
@@ -483,8 +493,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Les autres formats sont filtrés pour rester léger et transparent.",
         "Paramètres enregistrés dans %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Version 2.6.0 • Moteur Wayland léger + AppImage Linux\nGIFs animés transparents, mode Bureau ou Overlay.\n\n6 Sources : Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs et Kawaii.red.",
-        "Version 2.6.0 • Exécutable natif Win32 + GDI+ + WinHTTP\nGIFs animés transparents sur le bureau ou au-dessus.\n\n6 Sources : Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red et LofiBot.",
+        "Version 2.8.0 • Moteur Wayland léger + AppImage Linux\nGIFs animés transparents, mode Bureau ou Overlay.\n\n8 Sources : Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot et nekos.life.",
+        "Version 2.8.0 • Exécutable natif Win32 + GDI+ + WinHTTP\nGIFs animés transparents sur le bureau ou au-dessus.\n\n8 Sources : Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life et LofiBot.",
         "Ouvrir le dépôt sur GitHub",
         "Lire", "Pause", "Verr.", "Verr.", "Haut", "Bureau", "Miroir",
         "Taille", "Opacité", "Vitesse", "Centrer",
@@ -509,7 +519,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Vous avez la dernière version (v%s)", "Nouvelle version v%s trouvée ! Téléchargement...",
         "Téléchargement depuis GitHub...", "Mise à jour enregistrée dans Téléchargements : %s",
         "Impossible de vérifier les mises à jour",
-        "Télécharger le GIF sur l'ordinateur", "GIF enregistré dans Téléchargements : %s", "Erreur lors de l'enregistrement"
+        "Télécharger le GIF sur l'ordinateur", "GIF enregistré dans Téléchargements : %s", "Erreur lors de l'enregistrement",
+        "Mises à jour auto", "Vérifier GitHub automatiquement au démarrage", "Version actuelle : v%s", "Rechercher des mises à jour", "Mises à jour auto", "Mise à jour !"
     },
     /* ===== de ===== */
     {
@@ -529,7 +540,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Ordner öffnen", "GIF / PNG importieren", "In Bibliothek suchen...",
         "Noch keine GIFs gespeichert", "Importiere .gif/.png-Dateien oder lade aus dem Online-Tab herunter.",
         "Auf Bildschirm", "Löschen", "Bibliothek wird geladen...",
-        "Online-Galerie", "Animierte Anime-GIFs und APNGs aus 6 Quellen (SFW)",
+        "Online-Galerie", "Animierte Anime-GIFs und APNGs aus 8 Quellen (SFW)",
         "Aktualisieren", "Suche auf Safebooru (z. B. naruto, frieren, bocchi) + Enter...",
         "Lade Online-GIFs...", "Keine Ergebnisse. Versuche einen anderen Tag.",
         "Mehr GIFs laden", "Hinzufügen", "Ersetzen", "Speichern", "Nicht verfügbar", "Lädt...",
@@ -551,8 +562,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Andere Formate werden automatisch gefiltert.",
         "Gespeichert in %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Version 2.6.0 • Sparsame Wayland-Engine + Linux AppImage\nTransparente animierte GIFs im Desktop- oder Overlay-Modus.\n\n6 Quellen: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs und Kawaii.red.",
-        "Version 2.6.0 • Native Win32 + GDI+ + WinHTTP App\nTransparente animierte GIFs auf dem Desktop oder obenauf.\n\n6 Quellen: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red und LofiBot.",
+        "Version 2.8.0 • Sparsame Wayland-Engine + Linux AppImage\nTransparente animierte GIFs im Desktop- oder Overlay-Modus.\n\n8 Quellen: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot und nekos.life.",
+        "Version 2.8.0 • Native Win32 + GDI+ + WinHTTP App\nTransparente animierte GIFs auf dem Desktop oder obenauf.\n\n8 Quellen: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life und LofiBot.",
         "Repository auf GitHub öffnen",
         "Start", "Pause", "Gesp.", "Sperr.", "Oben", "Desk", "Spieg.",
         "Größe", "Deckkraft", "Tempo", "Zentrieren",
@@ -577,7 +588,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Du hast die neueste Version (v%s)", "Update v%s gefunden! Wird geladen...",
         "Lade Update von GitHub...", "Update gespeichert in Downloads: %s",
         "Updates konnten nicht geprüft werden",
-        "GIF auf Computer herunterladen", "GIF in Downloads gespeichert: %s", "Speichern fehlgeschlagen"
+        "GIF auf Computer herunterladen", "GIF in Downloads gespeichert: %s", "Speichern fehlgeschlagen",
+        "Automatische Updates", "Beim Start auf GitHub nach Updates suchen", "Aktuelle Version: v%s", "Nach Updates suchen", "Automatische Updates", "Update bereit!"
     },
     /* ===== it ===== */
     {
@@ -597,7 +609,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Apri cartella", "Importa GIF / PNG", "Cerca nella libreria...",
         "Nessun GIF salvato", "Importa file .gif/.png o scarica dalla scheda Online.",
         "Aggiungi allo Schermo", "Elimina", "Caricamento...",
-        "Galleria Online", "GIF e APNG anime da 6 fonti pubbliche (SFW)",
+        "Galleria Online", "GIF e APNG anime da 8 fonti pubbliche (SFW)",
         "Aggiorna", "Cerca personaggio/tag su Safebooru (es: naruto, frieren) + Invio...",
         "Ricerca in corso...", "Nessun risultato. Prova un altro tag.",
         "Carica altri", "Aggiungi", "Sostituisci", "Salva", "Non disponibile", "Carico...",
@@ -619,8 +631,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Altri formati vengono filtrati automaticamente.",
         "Impostazioni salvate in %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Versione 2.6.0 • Motore Wayland leggero + AppImage Linux\nGIF animati trasparenti in modalità Desktop o Overlay.\n\n6 Fonti: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.",
-        "Versione 2.6.0 • App nativa Win32 + GDI+ + WinHTTP\nGIF animati trasparenti su desktop o sopra le finestre.\n\n6 Fonti: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red e LofiBot.",
+        "Versione 2.8.0 • Motore Wayland leggero + AppImage Linux\nGIF animati trasparenti in modalità Desktop o Overlay.\n\n8 Fonti: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot e nekos.life.",
+        "Versione 2.8.0 • App nativa Win32 + GDI+ + WinHTTP\nGIF animati trasparenti su desktop o sopra le finestre.\n\n8 Fonti: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life e LofiBot.",
         "Apri repository su GitHub",
         "Play", "Pausa", "Blocc.", "Blocca", "Sopra", "Sfondo", "Specchio",
         "Dimensione", "Opacità", "Velocità", "Centra",
@@ -645,7 +657,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Hai già l'ultima versione (v%s)", "Aggiornamento v%s trovato! Download...",
         "Download da GitHub...", "Aggiornamento salvato in Download: %s",
         "Impossibile controllare gli aggiornamenti",
-        "Scarica GIF sul computer", "GIF salvato in Download: %s", "Errore nel salvataggio del GIF"
+        "Scarica GIF sul computer", "GIF salvato in Download: %s", "Errore nel salvataggio del GIF",
+        "Aggiornamenti automatici", "Controlla nuove versioni su GitHub all'avvio", "Versione attuale: v%s", "Cerca aggiornamenti", "Aggiornamenti automatici", "Aggiornamento!"
     },
     /* ===== ru ===== */
     {
@@ -665,7 +678,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Открыть папку", "Импорт GIF / PNG", "Поиск в библиотеке...",
         "Пока нет сохранённых GIF", "Импортируйте .gif/.png или скачайте во вкладке Онлайн.",
         "На экран", "Удалить", "Загрузка...",
-        "Онлайн-галерея", "Аниме GIF и APNG из 6 открытых источников (SFW)",
+        "Онлайн-галерея", "Аниме GIF и APNG из 8 открытых источников (SFW)",
         "Обновить", "Поиск по тегу Safebooru (напр. naruto, frieren) + Enter...",
         "Поиск GIF...", "Ничего не найдено. Попробуйте другой тег.",
         "Загрузить ещё", "Добавить", "Заменить", "Сохранить", "Недоступно", "Загрузка...",
@@ -687,8 +700,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Остальные форматы фильтруются автоматически.",
         "Сохраняется в %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Версия 2.6.0 • Лёгкий движок Wayland + Linux AppImage\nПрозрачные анимированные GIF поверх окон или на столе.\n\n6 источников: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red.",
-        "Версия 2.6.0 • Нативный Win32 + GDI+ + WinHTTP\nПрозрачные анимированные GIF на столе или поверх окон.\n\n6 источников: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, LofiBot.",
+        "Версия 2.8.0 • Лёгкий движок Wayland + Linux AppImage\nПрозрачные анимированные GIF поверх окон или на столе.\n\n8 источников: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot, nekos.life.",
+        "Версия 2.8.0 • Нативный Win32 + GDI+ + WinHTTP\nПрозрачные анимированные GIF на столе или поверх окон.\n\n8 источников: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life, LofiBot.",
         "Открыть репозиторий на GitHub",
         "Пуск", "Пауза", "Блок", "Блок", "Сверху", "Стол", "Отзерк.",
         "Размер", "Непрозр.", "Скорость", "Центр",
@@ -713,7 +726,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "У вас последняя версия (v%s)", "Найдено обновление v%s! Загрузка...",
         "Загрузка обновления с GitHub...", "Сохранено в Загрузки: %s",
         "Не удалось проверить обновления",
-        "Скачать GIF на компьютер", "GIF сохранён в Загрузки: %s", "Ошибка сохранения GIF"
+        "Скачать GIF на компьютер", "GIF сохранён в Загрузки: %s", "Ошибка сохранения GIF",
+        "Автообновление", "Проверять новые версии на GitHub при запуске", "Текущая версия: v%s", "Проверить обновления", "Автообновление", "Есть обновление!"
     },
     /* ===== ja ===== */
     {
@@ -733,7 +747,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "フォルダを開く", "GIF / PNGを読込", "ライブラリを検索...",
         "保存されたGIFはまだありません", "PCから読み込むか、オンラインから保存してください。",
         "画面に追加", "削除", "読み込み中...",
-        "オンラインギャラリー", "6つの公開ソースからSFWアニメGIF/APNGを検索",
+        "オンラインギャラリー", "8つの公開ソースからSFWアニメGIF/APNGを検索",
         "更新", "Safebooruで検索 (例: naruto, frieren, bocchi) + Enter...",
         "オンラインGIFを検索中...", "見つかりません。別のタグを試してください。",
         "もっと読む", "追加", "置換", "保存", "利用不可", "読込中...",
@@ -755,8 +769,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "他の形式は軽量性と透過を保つため除外されます。",
         "設定は %APPDATA%\\gifanima\\config.json に保存されます",
         "gifanima",
-        "バージョン 2.6.0 • 軽量 Wayland エンジン + Linux AppImage\n透過アニメGIFをデスクトップまたは最前面に表示。\n\n6ソース: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red",
-        "バージョン 2.6.0 • ネイティブ Win32 + GDI+ + WinHTTP\n透過アニメGIFをデスクトップまたは最前面に表示。\n\n6ソース: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, LofiBot",
+        "バージョン 2.8.0 • 軽量 Wayland エンジン + Linux AppImage\n透過アニメGIFをデスクトップまたは最前面に表示。\n\n8ソース: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot, nekos.life",
+        "バージョン 2.8.0 • ネイティブ Win32 + GDI+ + WinHTTP\n透過アニメGIFをデスクトップまたは最前面に表示。\n\n8ソース: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life, LofiBot",
         "GitHubリポジトリを開く",
         "再生", "停止", "固定中", "固定", "前面", "背面", "反転",
         "サイズ", "不透明度", "速度", "中央",
@@ -781,7 +795,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "最新バージョンです (v%s)", "更新 v%s が見つかりました！ダウンロード中...",
         "GitHubから更新をダウンロード中...", "ダウンロードに保存しました: %s",
         "更新を確認できませんでした",
-        "GIFをPCにダウンロード", "ダウンロードに保存: %s", "保存に失敗しました"
+        "GIFをPCにダウンロード", "ダウンロードに保存: %s", "保存に失敗しました",
+        "自動アップデート", "起動時にGitHubで新しいバージョンを確認", "現在のバージョン: v%s", "更新を確認する", "自動アップデート", "更新あり!"
     },
     /* ===== zh-CN ===== */
     {
@@ -801,7 +816,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "打开文件夹", "导入 GIF / PNG", "搜索本地库...",
         "还没有保存的 GIF", "从电脑导入 .gif/.png 或从在线标签页下载。",
         "添加到屏幕", "删除", "正在加载...",
-        "在线图库", "来自 6 个公开源的动态动漫 GIF/APNG (SFW)",
+        "在线图库", "来自 8 个公开源的动态动漫 GIF/APNG (SFW)",
         "刷新图库", "搜索 Safebooru 角色/标签（如 naruto, frieren）+ 回车...",
         "正在获取在线 GIF...", "未找到结果，请尝试其他标签。",
         "加载更多", "添加", "替换", "保存", "不可用", "加载中...",
@@ -823,8 +838,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "其他格式会被自动过滤以保持轻量和透明效果。",
         "设置保存在 %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "版本 2.6.0 • 轻量 Wayland 引擎 + Linux AppImage\n透明动态 GIF，支持桌面与置顶模式。\n\n6 个图源：Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red。",
-        "版本 2.6.0 • 原生 Win32 + GDI+ + WinHTTP\n透明动态 GIF，支持桌面或窗口置顶。\n\n6 个图源：Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, LofiBot。",
+        "版本 2.8.0 • 轻量 Wayland 引擎 + Linux AppImage\n透明动态 GIF，支持桌面与置顶模式。\n\n8 个图源：Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot, nekos.life。",
+        "版本 2.8.0 • 原生 Win32 + GDI+ + WinHTTP\n透明动态 GIF，支持桌面或窗口置顶。\n\n8 个图源：Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life, LofiBot。",
         "打开 GitHub 仓库",
         "播放", "暂停", "已锁", "锁定", "置顶", "桌面", "镜像",
         "大小", "不透明度", "速度", "居中",
@@ -849,7 +864,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "已是最新版本 (v%s)", "发现新版本 v%s！正在下载...",
         "正在从 GitHub 下载更新...", "更新已保存到下载文件夹：%s",
         "无法检查更新",
-        "下载 GIF 到电脑", "GIF 已保存到下载：%s", "保存 GIF 失败"
+        "下载 GIF 到电脑", "GIF 已保存到下载：%s", "保存 GIF 失败",
+        "自动检查更新", "启动时自动在 GitHub 检查新版本", "当前版本：v%s", "立即检查更新", "自动检查更新", "有新版本！"
     },
     /* ===== ko ===== */
     {
@@ -869,7 +885,7 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "폴더 열기", "GIF / PNG 가져오기", "라이브러리 검색...",
         "저장된 GIF가 없습니다", "PC에서 가져오거나 온라인 탭에서 다운로드하세요.",
         "화면에 추가", "삭제", "불러오는 중...",
-        "온라인 갤러리", "6개 공개 소스에서 SFW 애니메이션 GIF/APNG 검색",
+        "온라인 갤러리", "8개 공개 소스에서 SFW 애니메이션 GIF/APNG 검색",
         "새로고침", "Safebooru 검색 (예: naruto, frieren, bocchi) + Enter...",
         "온라인 GIF 검색 중...", "결과가 없습니다. 다른 태그를 시도하세요.",
         "더 불러오기", "추가", "교체", "저장", "사용 불가", "로딩...",
@@ -891,8 +907,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "가벼움과 투명도를 위해 다른 형식은 필터링됩니다.",
         "설정은 %APPDATA%\\gifanima\\config.json에 저장됩니다",
         "gifanima",
-        "버전 2.6.0 • 초경량 Wayland 엔진 + Linux AppImage\n바탕화면 또는 항상 위 투명 애니메이션 GIF.\n\n6개 소스: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red",
-        "버전 2.6.0 • 네이티브 Win32 + GDI+ + WinHTTP\n바탕화면 또는 창 위 투명 애니메이션 GIF.\n\n6개 소스: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, LofiBot",
+        "버전 2.8.0 • 초경량 Wayland 엔진 + Linux AppImage\n바탕화면 또는 항상 위 투명 애니메이션 GIF.\n\n8개 소스: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs, Kawaii.red, PurrBot, nekos.life",
+        "버전 2.8.0 • 네이티브 Win32 + GDI+ + WinHTTP\n바탕화면 또는 창 위 투명 애니메이션 GIF.\n\n8개 소스: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red, PurrBot, nekos.life, LofiBot",
         "GitHub 저장소 열기",
         "재생", "정지", "잠김", "잠금", "항상 위", "바탕화면", "반전",
         "크기", "불투명도", "속도", "가운데",
@@ -917,7 +933,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "최신 버전입니다 (v%s)", "새 버전 v%s 발견! 다운로드 중...",
         "GitHub에서 업데이트 다운로드 중...", "다운로드 폴더에 저장됨: %s",
         "업데이트를 확인할 수 없습니다",
-        "PC로 GIF 다운로드", "다운로드에 저장됨: %s", "GIF 저장 실패"
+        "PC로 GIF 다운로드", "다운로드에 저장됨: %s", "GIF 저장 실패",
+        "자동 업데이트", "시작 시 GitHub에서 새 버전을 자동 확인", "현재 버전: v%s", "업데이트 확인", "자동 업데이트", "업데이트 있음!"
     }
 };
 

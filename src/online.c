@@ -10,6 +10,11 @@ static const char *const safebooru_cats[] = {
     "Anime Transparente",
     "Miku Transparente",
     "Neko Transparente",
+    "Sticker Animado",
+    "Vtuber Transparente",
+    "Bocchi Transparente",
+    "Frieren Transparente",
+    "Pixel Chibi",
     "Chibi GIF",
     "Chibi Dança",
     "Dança",
@@ -29,6 +34,8 @@ static const char *const safebooru_cats[] = {
 
 static const char *const danbooru_cats[] = {
     "GIF Transparente",
+    "Chibi Transparente",
+    "Anime Transparente",
     "Chibi GIF",
     "Dança",
     "Comédia",
@@ -36,6 +43,7 @@ static const char *const danbooru_cats[] = {
     "Waifus",
     "Frieren",
     "Hatsune Miku",
+    "Bocchi",
     "Naruto",
     "Pixel Art"
 };
@@ -61,6 +69,16 @@ static const char *const kawaii_cats[] = {
     "run", "punch", "shoot", "shrug", "clap", "coffee", "cry", "love", "hug", "pat", "poke"
 };
 
+static const char *const purrbot_cats[] = {
+    "dance", "hug", "pat", "blush", "cuddle", "cry", "smile",
+    "kiss", "lick", "poke", "slap", "tickle", "bite", "feed",
+    "comfy", "fluff", "lay", "tail"
+};
+
+static const char *const nekoslife_cats[] = {
+    "hug", "pat", "cuddle", "kiss", "slap", "poke", "tickle", "smug", "baka", "feed"
+};
+
 const char *const *online_get_categories(OnlineSource source, int *out_count) {
     switch (source) {
         case ONLINE_SRC_SAFEBOORU:
@@ -81,46 +99,62 @@ const char *const *online_get_categories(OnlineSource source, int *out_count) {
         case ONLINE_SRC_KAWAII:
             if (out_count) *out_count = (int)G_N_ELEMENTS(kawaii_cats);
             return kawaii_cats;
+        case ONLINE_SRC_PURRBOT:
+            if (out_count) *out_count = (int)G_N_ELEMENTS(purrbot_cats);
+            return purrbot_cats;
+        case ONLINE_SRC_NEKOSLIFE:
+            if (out_count) *out_count = (int)G_N_ELEMENTS(nekoslife_cats);
+            return nekoslife_cats;
     }
     if (out_count) *out_count = 0;
     return NULL;
 }
 
 static const char *safebooru_tags_for_cat(const char *cat) {
-    if (g_strcmp0(cat, "Chibi Transparente") == 0) return "chibi+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Anime Transparente") == 0) return "1girl+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Miku Transparente") == 0)  return "hatsune_miku+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Neko Transparente") == 0)  return "cat_ears+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Chibi GIF") == 0)          return "chibi+animated_gif";
-    if (g_strcmp0(cat, "Chibi Dança") == 0)        return "chibi+dance+animated_gif";
-    if (g_strcmp0(cat, "Dança") == 0)              return "dance+animated_gif";
-    if (g_strcmp0(cat, "Comédia") == 0)            return "comedy+animated_gif";
-    if (g_strcmp0(cat, "Ação") == 0)               return "fighting+animated_gif";
-    if (g_strcmp0(cat, "Waifus") == 0)             return "1girl+animated_gif";
-    if (g_strcmp0(cat, "Pixel Art") == 0)          return "pixel_art+animated_gif";
-    if (g_strcmp0(cat, "Naruto") == 0)             return "naruto+animated_gif";
-    if (g_strcmp0(cat, "Frieren") == 0)            return "frieren+animated_gif";
-    if (g_strcmp0(cat, "Bocchi") == 0)             return "gotoh_hitori+animated_gif";
-    if (g_strcmp0(cat, "Dragon Ball") == 0)        return "dragon_ball+animated_gif";
-    if (g_strcmp0(cat, "One Piece") == 0)          return "one_piece+animated_gif";
-    if (g_strcmp0(cat, "Hololive") == 0)           return "hololive+animated_gif";
-    if (g_strcmp0(cat, "Genshin") == 0)            return "genshin_impact+animated_gif";
-    if (g_strcmp0(cat, "Pokemon") == 0)            return "pokemon+animated_gif";
+    if (g_strcmp0(cat, "Chibi Transparente") == 0)   return "chibi+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Anime Transparente") == 0)   return "1girl+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Miku Transparente") == 0)    return "hatsune_miku+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Neko Transparente") == 0)    return "cat_ears+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Sticker Animado") == 0)      return "transparent_background+animated_gif+solo";
+    if (g_strcmp0(cat, "Vtuber Transparente") == 0)  return "virtual_youtuber+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Bocchi Transparente") == 0)  return "gotoh_hitori+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Frieren Transparente") == 0) return "frieren+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Pixel Chibi") == 0)          return "chibi+pixel_art+animated_gif";
+    if (g_strcmp0(cat, "Chibi GIF") == 0)            return "chibi+animated_gif";
+    if (g_strcmp0(cat, "Chibi Dança") == 0)          return "chibi+dance+animated_gif";
+    if (g_strcmp0(cat, "Dança") == 0)                return "dance+animated_gif";
+    if (g_strcmp0(cat, "Comédia") == 0)              return "comedy+animated_gif";
+    if (g_strcmp0(cat, "Ação") == 0)                 return "fighting+animated_gif";
+    if (g_strcmp0(cat, "Waifus") == 0)               return "1girl+animated_gif";
+    if (g_strcmp0(cat, "Pixel Art") == 0)            return "pixel_art+animated_gif";
+    if (g_strcmp0(cat, "Naruto") == 0)               return "naruto+animated_gif";
+    if (g_strcmp0(cat, "Frieren") == 0)              return "frieren+animated_gif";
+    if (g_strcmp0(cat, "Bocchi") == 0)               return "gotoh_hitori+animated_gif";
+    if (g_strcmp0(cat, "Dragon Ball") == 0)          return "dragon_ball+animated_gif";
+    if (g_strcmp0(cat, "One Piece") == 0)            return "one_piece+animated_gif";
+    if (g_strcmp0(cat, "Hololive") == 0)             return "hololive+animated_gif";
+    if (g_strcmp0(cat, "Genshin") == 0)              return "genshin_impact+animated_gif";
+    if (g_strcmp0(cat, "Pokemon") == 0)              return "pokemon+animated_gif";
     return NULL;
 }
 
 static const char *danbooru_tags_for_cat(const char *cat) {
-    if (g_strcmp0(cat, "GIF Transparente") == 0) return "animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Chibi GIF") == 0)        return "chibi+animated_gif";
-    if (g_strcmp0(cat, "Dança") == 0)            return "dance+animated_gif";
-    if (g_strcmp0(cat, "Comédia") == 0)          return "comedy+animated_gif";
-    if (g_strcmp0(cat, "Ação") == 0)             return "fighting+animated_gif";
-    if (g_strcmp0(cat, "Waifus") == 0)           return "1girl+animated_gif+rating:g";
-    if (g_strcmp0(cat, "Frieren") == 0)          return "frieren+animated_gif";
-    if (g_strcmp0(cat, "Hatsune Miku") == 0)     return "hatsune_miku+animated_gif";
-    if (g_strcmp0(cat, "Naruto") == 0)           return "naruto+animated_gif";
-    if (g_strcmp0(cat, "Pixel Art") == 0)        return "pixel_art+animated_gif";
-    return "chibi+animated_gif";
+    /* Danbooru anonymous API allows at most 2 tags per request (HTTP 422 otherwise).
+     * Safety rating ('g'/'s') is enforced client-side in on_danbooru_response(). */
+    if (g_strcmp0(cat, "GIF Transparente") == 0)   return "animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Chibi Transparente") == 0) return "chibi+animated_gif";
+    if (g_strcmp0(cat, "Anime Transparente") == 0) return "animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Chibi GIF") == 0)          return "chibi+animated_gif";
+    if (g_strcmp0(cat, "Dança") == 0)              return "dance+animated_gif";
+    if (g_strcmp0(cat, "Comédia") == 0)            return "comedy+animated_gif";
+    if (g_strcmp0(cat, "Ação") == 0)               return "fighting+animated_gif";
+    if (g_strcmp0(cat, "Waifus") == 0)             return "1girl+animated_gif";
+    if (g_strcmp0(cat, "Frieren") == 0)            return "frieren+animated_gif";
+    if (g_strcmp0(cat, "Hatsune Miku") == 0)       return "hatsune_miku+animated_gif";
+    if (g_strcmp0(cat, "Bocchi") == 0)             return "gotoh_hitori+animated_gif";
+    if (g_strcmp0(cat, "Naruto") == 0)             return "naruto+animated_gif";
+    if (g_strcmp0(cat, "Pixel Art") == 0)          return "pixel_art+animated_gif";
+    return NULL;
 }
 
 static bool url_get_img_ext(const char *url, const char **out_ext) {
@@ -224,8 +258,26 @@ static void reset_online_cancellable(AppState *app) {
 void online_init(AppState *app) {
     app->online_items = g_ptr_array_new_with_free_func((GDestroyNotify)online_item_free);
     app->online_prefetch_queue = g_queue_new();
+    /* Defense-in-depth BEFORE soup_session_new() so libgiognomeproxy.so never aborts
+     * when GSettings schemas are absent (e.g. AppImage with empty/custom XDG_DATA_DIRS). */
+    bool has_proxy_schema = false;
+    {
+        GSettingsSchemaSource *ss = g_settings_schema_source_get_default();
+        GSettingsSchema *sc = ss ? g_settings_schema_source_lookup(ss, "org.gnome.system.proxy", TRUE) : NULL;
+        if (sc) {
+            has_proxy_schema = true;
+            g_settings_schema_unref(sc);
+        } else if (!g_getenv("GIO_USE_PROXY_RESOLVER")) {
+            g_setenv("GIO_USE_PROXY_RESOLVER", "dummy", FALSE);
+        }
+    }
     app->soup = soup_session_new();
-    soup_session_set_user_agent(app->soup, "gifanima/1.2 (+https://github.com/gifanima)");
+    if (!has_proxy_schema) {
+        GProxyResolver *simple = g_simple_proxy_resolver_new(NULL, NULL);
+        soup_session_set_proxy_resolver(app->soup, simple);
+        g_object_unref(simple);
+    }
+    soup_session_set_user_agent(app->soup, "gifanima/" APP_VERSION " (+https://github.com/gifanima)");
     soup_session_set_timeout(app->soup, 18);
     app->online_source = ONLINE_SRC_SAFEBOORU;
     app->online_pills_source = -1;
@@ -727,9 +779,12 @@ static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, 
             if (root && JSON_NODE_HOLDS_ARRAY(root)) {
                 JsonArray *arr = json_node_get_array(root);
                 if (json_array_get_length(arr) > 0) {
-                    JsonObject *o = json_array_get_object_element(arr, 0);
-                    const char *val = json_str_safe(o, "value");
-                    if (val && val[0]) best_tag = g_strdup(val);
+                    JsonNode *en = json_array_get_element(arr, 0);
+                    if (en && JSON_NODE_HOLDS_OBJECT(en)) {
+                        JsonObject *o = json_node_get_object(en);
+                        const char *val = json_str_safe(o, "value");
+                        if (val && val[0]) best_tag = g_strdup(val);
+                    }
                 }
             }
         }
@@ -1098,6 +1153,56 @@ static void on_otaku_response(GObject *src, GAsyncResult *res, gpointer user_dat
     }
 }
 
+static void on_single_url_response(GObject *src, GAsyncResult *res, gpointer user_data) {
+    SoupSession *sess = SOUP_SESSION(src);
+    FetchCtx *ctx = (FetchCtx *)user_data;
+    AppState *app = ctx->app;
+    GBytes *bytes = soup_session_send_and_read_finish(sess, res, NULL);
+    const char *json_key = (ctx->source == ONLINE_SRC_PURRBOT) ? "link" : "url";
+    const char *src_name = (ctx->source == ONLINE_SRC_PURRBOT) ? "purrbot" : "nekos.life";
+    const char *src_sub  = (ctx->source == ONLINE_SRC_PURRBOT) ? "Anime GIF • PurrBot" : "Anime GIF • nekos.life";
+
+    if (!app->quitting && ctx->gen == app->online_gen && bytes) {
+        gsize len = 0;
+        const gchar *data = (const gchar *)g_bytes_get_data(bytes, &len);
+        JsonParser *parser = json_parser_new();
+        if (len > 2 && json_parser_load_from_data(parser, data, (gssize)len, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            if (root && JSON_NODE_HOLDS_OBJECT(root)) {
+                JsonObject *obj = json_node_get_object(root);
+                const char *url = json_str_safe(obj, json_key);
+                const char *ext = NULL;
+                if (url_get_img_ext(url, &ext) && !url_exists_in_list(app, url)) {
+                    OnlineItem *it = g_new0(OnlineItem, 1);
+                    it->uid = app->online_next_uid++;
+                    char *cap = safe_utf8_dup(ctx->category, "Gif");
+                    if (cap[0]) cap[0] = g_ascii_toupper(cap[0]);
+                    it->title = g_strdup_printf("%s #%u", cap, app->online_items->len + 1);
+                    g_free(cap);
+                    it->subtitle = g_strdup(src_sub);
+                    it->category = safe_utf8_dup(ctx->category, "hug");
+                    it->url = g_strdup(url);
+                    it->ext = g_strdup(ext);
+                    it->source_name = g_strdup(src_name);
+                    g_ptr_array_add(app->online_items, it);
+                }
+            }
+        }
+        g_object_unref(parser);
+    }
+    if (bytes) g_bytes_unref(bytes);
+
+    ctx->pending_otaku--;
+    if (ctx->pending_otaku <= 0) {
+        if (!app->quitting && ctx->gen == app->online_gen) {
+            app->online_loading = false;
+            launcher_refresh_online_ui(app);
+            enqueue_prefetch(app, 0);
+        }
+        fetch_ctx_free(ctx);
+    }
+}
+
 static char *encode_tags_query(const char *raw) {
     char *safe = safe_utf8_dup(raw, "chibi");
     char *trim = g_strstrip(safe);
@@ -1180,7 +1285,15 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
     }
 
     if (source == ONLINE_SRC_DANBOORU) {
-        const char *tags = danbooru_tags_for_cat(app->online_category);
+        const char *preset_tags = danbooru_tags_for_cat(app->online_category);
+        char *tags = NULL;
+        if (preset_tags) {
+            tags = g_strdup(preset_tags);
+        } else {
+            char *enc = encode_tags_query(app->online_category);
+            tags = g_strdup_printf("%s+animated_gif", enc);
+            g_free(enc);
+        }
         app->online_loading = true;
         launcher_online_update_pills(app);
         launcher_refresh_online_ui(app);
@@ -1188,6 +1301,7 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         char *url = g_strdup_printf(
             "https://danbooru.donmai.us/posts.json?limit=40&page=%d&tags=%s",
             app->online_page + 1, tags);
+        g_free(tags);
 
         FetchCtx *ctx = g_new0(FetchCtx, 1);
         ctx->app = app;
@@ -1298,6 +1412,31 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         for (int i = 0; i < count; i++) {
             char *url = g_strdup_printf("https://kawaii.red/api/gif/%s/token=anonymous", cat);
             send_msg_if_valid(app, url, app->online_cancellable, on_kawaii_response, ctx);
+            g_free(url);
+        }
+        return;
+    }
+
+    if (source == ONLINE_SRC_PURRBOT || source == ONLINE_SRC_NEKOSLIFE) {
+        const char *cat = app->online_category;
+        app->online_loading = true;
+        launcher_online_update_pills(app);
+        launcher_refresh_online_ui(app);
+
+        const int count = 8;
+        FetchCtx *ctx = g_new0(FetchCtx, 1);
+        ctx->app = app;
+        ctx->gen = app->online_gen;
+        ctx->source = source;
+        ctx->category = g_strdup(cat);
+        ctx->pending_otaku = count;
+        ctx->start_idx = start_idx;
+
+        for (int i = 0; i < count; i++) {
+            char *url = (source == ONLINE_SRC_PURRBOT)
+                ? g_strdup_printf("https://api.purrbot.site/v2/img/sfw/%s/gif", cat)
+                : g_strdup_printf("https://nekos.life/api/v2/img/%s", cat);
+            send_msg_if_valid(app, url, app->online_cancellable, on_single_url_response, ctx);
             g_free(url);
         }
     }

@@ -103,6 +103,7 @@ static void settings_set_defaults(AppSettings *s) {
     s->lock_new_gifs   = false;
     s->restore_session = true;
     s->autostart       = false;
+    s->auto_update     = false;
     s->scroll_resize   = true;
     s->default_scale   = 1.0;
     s->default_opacity = 1.0;
@@ -257,6 +258,7 @@ void config_load(AppState *app) {
             app->settings.idle_mode       = json_get_bool_safe(so, "idle_mode", false);
             app->settings.lock_new_gifs   = json_get_bool_safe(so, "lock_new_gifs", false);
             app->settings.restore_session = json_get_bool_safe(so, "restore_session", true);
+            app->settings.auto_update     = json_get_bool_safe(so, "auto_update", false);
             app->settings.scroll_resize   = json_get_bool_safe(so, "scroll_resize", true);
             app->settings.default_scale   = CLAMP(json_get_double_safe(so, "default_scale", 1.0), 0.2, 3.5);
             app->settings.default_opacity = CLAMP(json_get_double_safe(so, "default_opacity", 1.0), 0.15, 1.0);
@@ -322,6 +324,7 @@ void config_save(AppState *app) {
     json_builder_set_member_name(b, "idle_mode");       json_builder_add_boolean_value(b, app->settings.idle_mode);
     json_builder_set_member_name(b, "lock_new_gifs");   json_builder_add_boolean_value(b, app->settings.lock_new_gifs);
     json_builder_set_member_name(b, "restore_session"); json_builder_add_boolean_value(b, app->settings.restore_session);
+    json_builder_set_member_name(b, "auto_update");     json_builder_add_boolean_value(b, app->settings.auto_update);
     json_builder_set_member_name(b, "scroll_resize");   json_builder_add_boolean_value(b, app->settings.scroll_resize);
     json_builder_set_member_name(b, "default_scale");   json_builder_add_double_value(b, isfinite(app->settings.default_scale) ? app->settings.default_scale : 1.0);
     json_builder_set_member_name(b, "default_opacity"); json_builder_add_double_value(b, isfinite(app->settings.default_opacity) ? app->settings.default_opacity : 1.0);

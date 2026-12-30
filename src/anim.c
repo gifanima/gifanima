@@ -393,13 +393,13 @@ static guint32 *decode_png_bytes_to_argb(const guint8 *png_bytes, gsize png_len,
         png_destroy_read_struct(&png, NULL, NULL);
         return NULL;
     }
-    png_bytep *rows = NULL;
-    guint8 *buf = NULL;
-    guint32 *pixels = NULL;
+    png_bytep * volatile rows = NULL;
+    guint8 * volatile buf = NULL;
+    guint32 * volatile pixels = NULL;
     if (setjmp(png_jmpbuf(png))) {
-        g_free(buf);
-        g_free(rows);
-        g_free(pixels);
+        g_free((gpointer)buf);
+        g_free((gpointer)rows);
+        g_free((gpointer)pixels);
         png_destroy_read_struct(&png, &info, NULL);
         return NULL;
     }

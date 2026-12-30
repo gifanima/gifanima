@@ -1,8 +1,17 @@
-# gifanima v2.7.0
+# gifanima v2.8.0
 
 Aplicativo nativo ultra-leve para **Windows** e **Linux** que mantém múltiplos GIFs animados transparentes e desktop pets direto na sua tela — acima de todas as janelas ou apenas na área de trabalho.
 
 Site oficial: https://gifanima.github.io/
+
+## Novidades da v2.8.0
+- **Correção crítica no Linux (aba Online):** resolvido crash (`SIGABRT` em `libgiognomeproxy.so`) ao abrir a galeria online no AppImage quando `XDG_DATA_DIRS` estava vazio (`AppRun` corrigido + proteção preventiva em `src/main.c` e `src/online.c`).
+- **Fundo rosa animado ultra-suave:** reimplementado com 3 sprites radiais pré-renderizados (`256×256`, zero `exp()` por frame) e delta-time real em ~33 FPS (pausado quando sem foco/oculto).
+- **Logo em alta resolução:** sidebar passa a usar PNG `256×256` nítido (Linux HiDPI `52×52` e Windows GDI+ `InterpolationModeHighQualityBicubic`) e Sobre usa `512×512`.
+- **Botão de atualizações discreto no canto superior direito:** ícone minimalista sempre acessível com popover/menu de versão, verificação manual e toggle de **Atualização automática** (sincronizado com Configurações).
+- **Toolbar Online otimizada + 8 fontes públicas:** barra unificada (Busca + Fonte + Atualizar), categorias em barra horizontal rolável, correção do limite de 2 tags do Danbooru e adição de **PurrBot**, **nekos.life** e novos presets chibi transparentes.
+- **Rodapé corrigido:** texto "Encerrar app" com folga inferior sem corte no modo janela.
+- **Auditoria e 0 warnings:** variáveis `volatile` em `setjmp` (libpng), checagem segura de tipos JSON, envio do valor final do slider no release e remoção de código morto no Windows.
 
 ## Novidades da v2.7.0
 - **Material Design 3 (Sakura Pink) em ambas as plataformas:** interface unificada (Linux GTK4/libadwaita e Windows GDI+ anti-aliased com superfícies translúcidas, cantos arredondados suaves, sombras sutis, botões em pílula com gradiente e escala DPI `PerMonitorV2`).
@@ -40,13 +49,15 @@ Site oficial: https://gifanima.github.io/
 - Mini painel customizado dark no botão direito (barra degradê rosa→teal, sliders de tamanho e opacidade, velocidade, espelhar, centralizar, substituir e remover).
 - Autostart sincronizado diretamente com `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\gifanima`.
 
-## 6 Fontes Online Integradas
-- **Safebooru** (19 categorias + busca livre por personagem com fallback via autocomplete)
-- **Danbooru (SFW)**
+## 8 Fontes Online Integradas
+- **Safebooru** (24 categorias com foco em chibi/anime transparente + busca livre com autocomplete)
+- **Danbooru (SFW)** (13 categorias + busca livre dentro do limite de tags da API)
 - **nekos.best**
+- **Chibi Showcase (LofiBot)**
 - **OtakuGIFs**
 - **Kawaii.red**
-- **Chibi Showcase (LofiBot)**
+- **PurrBot**
+- **nekos.life**
 
 ## Estrutura do Projeto
 

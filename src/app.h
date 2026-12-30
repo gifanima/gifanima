@@ -14,7 +14,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.7.0"
+#define APP_VERSION     "2.8.0"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 #define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
@@ -77,6 +77,7 @@ typedef struct {
     bool lock_new_gifs;        /* Default: false */
     bool restore_session;      /* Default: true */
     bool autostart;            /* Default: false */
+    bool auto_update;          /* Default: false (check GitHub Releases on startup) */
     bool scroll_resize;        /* Default: true */
     double default_scale;      /* Default: 1.0 */
     double default_opacity;    /* Default: 1.0 */
@@ -126,14 +127,16 @@ typedef struct {
     GtkWidget *menu_scale_label;
 } OverlayItem;
 
-/* ---- Online Catalog ---- */
+/* ---- Online Catalog (8 verified public anime GIF sources) ---- */
 typedef enum {
     ONLINE_SRC_SAFEBOORU = 0,
     ONLINE_SRC_DANBOORU  = 1,
     ONLINE_SRC_NEKOS     = 2,
     ONLINE_SRC_CHIBI     = 3,
     ONLINE_SRC_OTAKUGIFS = 4,
-    ONLINE_SRC_KAWAII    = 5
+    ONLINE_SRC_KAWAII    = 5,
+    ONLINE_SRC_PURRBOT   = 6,
+    ONLINE_SRC_NEKOSLIFE = 7
 } OnlineSource;
 
 typedef struct {
@@ -230,8 +233,12 @@ struct _AppState {
 
     /* Settings widgets requiring live sensitivity updates */
     GtkWidget *idle_switch_row;
+    GtkWidget *auto_update_switch_row;
     GtkWidget *update_btn;
+    GtkWidget *home_update_btn;
+    GtkWidget *home_update_label;
     bool update_checking;
+    bool update_silent;
     bool update_available;
     bool effective_light;
 

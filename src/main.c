@@ -233,6 +233,18 @@ int main(int argc, char **argv) {
 
     if (!g_getenv("GSK_RENDERER")) g_setenv("GSK_RENDERER", "cairo", TRUE);
 
+    /* Guard against AppImage / minimal environments missing org.gnome.system.proxy GSettings schema
+     * which causes libgiognomeproxy.so inside libsoup3 to abort() with SIGABRT. */
+    if (!g_getenv("GIO_USE_PROXY_RESOLVER")) {
+        GSettingsSchemaSource *ss = g_settings_schema_source_get_default();
+        GSettingsSchema *sc = ss ? g_settings_schema_source_lookup(ss, "org.gnome.system.proxy", TRUE) : NULL;
+        if (!sc) {
+            g_setenv("GIO_USE_PROXY_RESOLVER", "dummy", FALSE);
+        } else {
+            g_settings_schema_unref(sc);
+        }
+    }
+
     int new_argc = 1;
     char **new_argv = g_new0(char *, (gsize)argc + 1);
     new_argv[0] = argv[0];

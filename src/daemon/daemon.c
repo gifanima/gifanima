@@ -114,6 +114,7 @@ typedef struct {
     bool idle_mode;
     bool lock_new_gifs;
     bool restore_session;
+    bool auto_update;
     bool scroll_resize;
     double default_scale;
     double default_opacity;
@@ -741,6 +742,7 @@ static void settings_defaults(Settings *s) {
     s->idle_mode = false;
     s->lock_new_gifs = false;
     s->restore_session = true;
+    s->auto_update = false;
     s->scroll_resize = true;
     s->default_scale = 1.0;
     s->default_opacity = 1.0;
@@ -868,6 +870,7 @@ static void load_config(Daemon *d) {
         d->settings.idle_mode       = json_read_bool(so, "idle_mode", false);
         d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
         d->settings.restore_session = json_read_bool(so, "restore_session", true);
+        d->settings.auto_update     = json_read_bool(so, "auto_update", false);
         d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
         d->settings.default_scale   = clamp_d(json_read_num(so, "default_scale", 1.0), 0.2, 3.5);
         d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
@@ -962,6 +965,7 @@ static void reload_settings_only(Daemon *d) {
         d->settings.idle_mode       = json_read_bool(so, "idle_mode", false);
         d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
         d->settings.restore_session = json_read_bool(so, "restore_session", true);
+        d->settings.auto_update     = json_read_bool(so, "auto_update", false);
         d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
         d->settings.default_scale   = clamp_d(json_read_num(so, "default_scale", 1.0), 0.2, 3.5);
         d->settings.default_opacity = clamp_d(json_read_num(so, "default_opacity", 1.0), 0.15, 1.0);
@@ -1006,6 +1010,7 @@ static void save_config(Daemon *d) {
         "    \"idle_mode\" : %s,\n"
         "    \"lock_new_gifs\" : %s,\n"
         "    \"restore_session\" : %s,\n"
+        "    \"auto_update\" : %s,\n"
         "    \"scroll_resize\" : %s,\n"
         "    \"default_scale\" : %.3f,\n"
         "    \"default_opacity\" : %.3f,\n"
@@ -1020,6 +1025,7 @@ static void save_config(Daemon *d) {
         d->settings.idle_mode ? "true" : "false",
         d->settings.lock_new_gifs ? "true" : "false",
         d->settings.restore_session ? "true" : "false",
+        d->settings.auto_update ? "true" : "false",
         d->settings.scroll_resize ? "true" : "false",
         d->settings.default_scale,
         d->settings.default_opacity,

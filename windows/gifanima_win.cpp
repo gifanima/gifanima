@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.7.0";
-static const wchar_t *APP_VERSION_W = L"2.7.0";
+static const char *APP_VERSION_STR = "2.8.0";
+static const wchar_t *APP_VERSION_W = L"2.8.0";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -522,6 +522,7 @@ struct Settings {
     bool idle_mode       = false; // pause GIFs when a window is focused/maximized (disabled if always_on_top)
     bool lock_new_gifs   = false;
     bool restore_session = true;
+    bool auto_update     = false;
     bool scroll_resize   = true;
     bool autostart       = false;
     double default_scale   = 1.0;
@@ -848,14 +849,16 @@ struct OverlayItem {
     }
 };
 
-// ---- Online Catalog (6 verified anime GIF sources!) ----
+// ---- Online Catalog (8 verified anime GIF sources!) ----
 enum OnlineSource {
     SRC_SAFEBOORU = 0,
     SRC_DANBOORU  = 1,
     SRC_NEKOS     = 2,
     SRC_OTAKUGIFS = 3,
     SRC_KAWAII    = 4,
-    SRC_CHIBI     = 5
+    SRC_CHIBI     = 5,
+    SRC_PURRBOT   = 6,
+    SRC_NEKOSLIFE = 7
 };
 
 struct OnlineItem {
@@ -926,11 +929,13 @@ struct App {
     HICON hIcon = nullptr;
     HICON hIconSm = nullptr;
     HICON hIconTray = nullptr;
+    std::unique_ptr<Bitmap> logo_bmp;
+    IStream *logo_stream = nullptr;
     HFONT fTitle = nullptr, fSub = nullptr, fBody = nullptr, fBold = nullptr, fSm = nullptr, fMini = nullptr;
     std::vector<HANDLE> loaded_fonts;
     std::unique_ptr<PrivateFontCollection> gdiplus_fonts;
     HDC scratch_dc = nullptr; // Reusable DC for zero-churn thumbnail blits
-    int orb_tick_div = 0;
+    DWORD thumb_last_step_ms = 0;
 
     // Cached GDI brushes & pens
     HBRUSH brBg = nullptr, brSidebar = nullptr, brCard = nullptr, brCardHov = nullptr;
@@ -946,17 +951,13 @@ struct App {
     HGDIOBJ back_old = nullptr;
     int back_w = 0, back_h = 0;
 
-    // Tiny smooth Gaussian-blurred pink ambient orb background buffer (cached 64x40!)
-    static const int ORB_W = 64;
-    static const int ORB_H = 40;
-    HDC orb_dc = nullptr;
-    HBITMAP orb_bm = nullptr;
-    HGDIOBJ orb_old = nullptr;
-    uint32_t *orb_bits = nullptr;
+    // Pre-rendered soft radial pink gradient sprites (zero std::exp() per frame -> silky ~30 FPS!)
+    static const int ORB_BLOB_SIZE = 256;
+    std::unique_ptr<Bitmap> orb_blobs[3];
+    bool orb_blobs_light = false;
+    bool orb_blobs_ready = false;
     double orb_t = 0.0;
-    double orb_last_t = -1.0;
-    int orb_last_w = 0, orb_last_h = 0, orb_last_sb = 0;
-    bool orb_last_light = false;
+    ULONGLONG orb_last_ms = 0;
 
     // DPI scaling (Per-Monitor V2)
     float dpi_scale = 1.0f;
@@ -965,7 +966,7 @@ struct App {
     bool ui_anim_on = false;
     double tab_anim_t = 1.0;
     DWORD tab_anim_start = 0;
-    float toggle_anim[8]{};
+    float toggle_anim[9]{};
     bool toggle_anim_init = false;
 
     // WinEvent hook for Win+D / desktop-mode z-order sync + Idle Mode (0% CPU!)
@@ -973,6 +974,7 @@ struct App {
     bool desktop_is_fg = false;
     bool idle_paused = false;
     bool update_checking = false;
+    bool update_silent = false;
     bool update_available = false;
 
     std::wstring config_dir, config_path, library_dir, cache_dir;
@@ -1077,41 +1079,15 @@ struct App {
             back_dc = nullptr;
         }
         back_w = back_h = 0;
-        if (orb_dc) {
-            if (orb_old) { SelectObject(orb_dc, orb_old); orb_old = nullptr; }
-            if (orb_bm)  { DeleteObject(orb_bm); orb_bm = nullptr; }
-            DeleteDC(orb_dc);
-            orb_dc = nullptr;
-        }
         if (scratch_dc) {
             DeleteDC(scratch_dc);
             scratch_dc = nullptr;
         }
-        orb_bits = nullptr;
     }
 
     HDC get_scratch_dc(HDC ref) {
         if (!scratch_dc) scratch_dc = CreateCompatibleDC(ref);
         return scratch_dc;
-    }
-
-    bool ensure_orb_buffer(HDC ref) {
-        if (orb_dc && orb_bm && orb_bits) return true;
-        orb_dc = CreateCompatibleDC(ref);
-        if (!orb_dc) return false;
-        BITMAPINFO bmi{};
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = ORB_W;
-        bmi.bmiHeader.biHeight = -ORB_H;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        void *bits = nullptr;
-        orb_bm = CreateDIBSection(orb_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        if (!orb_bm || !bits) { free_backbuffer(); return false; }
-        orb_old = SelectObject(orb_dc, orb_bm);
-        orb_bits = static_cast<uint32_t *>(bits);
-        return true;
     }
 
     bool ensure_backbuffer(HDC ref, int w, int h) {
@@ -1171,7 +1147,7 @@ static void apply_theme_now() {
                : (G.settings.theme == THEME_DARK)  ? false
                : detect_win_system_light();
     apply_palette_for_theme(light);
-    G.orb_last_t = -1.0; // force orb re-render
+    G.orb_blobs_ready = false; // regenerate radial pink sprites for new theme
     G.free_gdi_cache();
     G.init_gdi_cache();
     if (G.launcher) {
@@ -1293,9 +1269,51 @@ static void show_toast(const std::wstring &msg);
 static void start_online_fetch(OnlineSource src, const std::string &cat, bool append);
 static void load_library_async();
 static void request_active_thumb(OverlayItem *ov);
+static void load_embedded_logo(HINSTANCE hInst) {
+    HRSRC hr = FindResourceW(hInst, MAKEINTRESOURCEW(IDR_LOGO_PNG), RT_RCDATA);
+    if (!hr) return;
+    HGLOBAL hg = LoadResource(hInst, hr);
+    DWORD sz = SizeofResource(hInst, hr);
+    if (!hg || sz == 0) return;
+    const void *ptr = LockResource(hg);
+    if (!ptr) return;
+    HGLOBAL hcopy = GlobalAlloc(GMEM_MOVEABLE, sz);
+    if (!hcopy) return;
+    void *dst = GlobalLock(hcopy);
+    if (dst) {
+        memcpy(dst, ptr, sz);
+        GlobalUnlock(hcopy);
+        IStream *st = nullptr;
+        if (CreateStreamOnHGlobal(hcopy, TRUE, &st) == S_OK && st) {
+            auto bmp = std::make_unique<Bitmap>(st);
+            if (bmp->GetLastStatus() == Ok && bmp->GetWidth() > 0) {
+                G.logo_bmp = std::move(bmp);
+                G.logo_stream = st;
+            } else {
+                st->Release();
+            }
+        } else {
+            GlobalFree(hcopy);
+        }
+    } else {
+        GlobalFree(hcopy);
+    }
+}
+
+static void draw_sharp_logo(HDC hdc, int x, int y, int size) {
+    if (G.logo_bmp) {
+        Graphics g(hdc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        g.DrawImage(G.logo_bmp.get(), x, y, size, size);
+    } else if (G.hIcon) {
+        DrawIconEx(hdc, x, y, G.hIcon, size, size, 0, nullptr, DI_NORMAL);
+    }
+}
+
 static bool is_autostart_enabled();
 static void apply_autostart(bool enable);
-static void open_slider_popup(OverlayItem *ov, int mode);
 static void layout_native_controls();
 static void enqueue_preview_job(uint64_t gen, uint64_t uid, const std::string &url, const std::wstring &cpath);
 static void ensure_mascot_loaded();
@@ -1655,6 +1673,7 @@ static void save_config() {
       << "    \"idle_mode\": "       << (G.settings.idle_mode ? "true" : "false") << ",\n"
       << "    \"lock_new_gifs\": "   << (G.settings.lock_new_gifs ? "true" : "false") << ",\n"
       << "    \"restore_session\": " << (G.settings.restore_session ? "true" : "false") << ",\n"
+      << "    \"auto_update\": "     << (G.settings.auto_update ? "true" : "false") << ",\n"
       << "    \"scroll_resize\": "   << (G.settings.scroll_resize ? "true" : "false") << ",\n"
       << "    \"autostart\": "       << (G.settings.autostart ? "true" : "false") << ",\n"
       << "    \"default_scale\": "   << (std::isfinite(G.settings.default_scale) ? G.settings.default_scale : 1.0) << ",\n"
@@ -1712,6 +1731,7 @@ static void load_config() {
         G.settings.idle_mode       = json_extract_bool(so, "idle_mode", false);
         G.settings.lock_new_gifs   = json_extract_bool(so, "lock_new_gifs", false);
         G.settings.restore_session = json_extract_bool(so, "restore_session", true);
+        G.settings.auto_update     = json_extract_bool(so, "auto_update", false);
         G.settings.scroll_resize   = json_extract_bool(so, "scroll_resize", true);
         G.settings.default_scale   = std::clamp(json_extract_num(so, "default_scale", 1.0), 0.2, 3.5);
         G.settings.default_opacity = std::clamp(json_extract_num(so, "default_opacity", 1.0), 0.15, 1.0);
@@ -2678,34 +2698,18 @@ static LRESULT CALLBACK SliderPopupProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void open_slider_popup(OverlayItem *ov, int mode) {
-    if (G.slider_popup.hwnd) DestroyWindow(G.slider_popup.hwnd);
-    POINT pt; GetCursorPos(&pt);
-    G.slider_popup.overlay_id = ov->id;
-    G.slider_popup.mode = mode;
-    int w = 260, h = 68;
-    int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    int x = std::clamp((int)pt.x, 8, sw - w - 8);
-    int y = std::clamp((int)pt.y, 8, sh - h - 8);
-    HWND hw = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, CLS_SLIDER, L"",
-                              WS_POPUP, x, y, w, h, nullptr, nullptr, G.hInst, nullptr);
-    G.slider_popup.hwnd = hw;
-    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 14, 14);
-    SetWindowRgn(hw, rgn, TRUE);
-    ShowWindow(hw, SW_SHOW);
-    SetForegroundWindow(hw);
-}
-
-// ---- Expanded Online Catalog (6 verified anime GIF sources!) ----
+// ---- Expanded Online Catalog (8 verified anime GIF sources!) ----
 static std::vector<std::string> categories_for_src(OnlineSource src) {
     switch (src) {
         case SRC_SAFEBOORU: return {
             "Chibi Transparente", "Anime Transparente", "Miku Transparente", "Neko Transparente",
-            "Chibi GIF", "Chibi Dança", "Dança", "Comédia", "Ação", "Waifus", "Pixel Art",
+            "Sticker Animado", "Vtuber Transparente", "Bocchi Transparente", "Frieren Transparente",
+            "Pixel Chibi", "Chibi GIF", "Chibi Dança", "Dança", "Comédia", "Ação", "Waifus", "Pixel Art",
             "Naruto", "Frieren", "Bocchi", "Dragon Ball", "One Piece", "Hololive", "Genshin", "Pokemon"
         };
         case SRC_DANBOORU: return {
-            "GIF Transparente", "Chibi GIF", "Dança", "Comédia", "Ação", "Waifus", "Frieren", "Hatsune Miku", "Naruto", "Pixel Art"
+            "GIF Transparente", "Chibi Transparente", "Anime Transparente",
+            "Chibi GIF", "Dança", "Comédia", "Ação", "Waifus", "Frieren", "Hatsune Miku", "Bocchi", "Naruto", "Pixel Art"
         };
         case SRC_NEKOS: return {
             "dance", "happy", "laugh", "smile", "wave", "wink", "spin", "wag", "nya",
@@ -2724,47 +2728,64 @@ static std::vector<std::string> categories_for_src(OnlineSource src) {
             "run", "punch", "shoot", "shrug", "clap", "coffee", "cry", "love", "hug", "pat", "poke"
         };
         case SRC_CHIBI: return {"Todos", "Chibi Rounded", "Chibi Pixel"};
+        case SRC_PURRBOT: return {
+            "dance", "hug", "pat", "blush", "cuddle", "cry", "smile",
+            "kiss", "lick", "poke", "slap", "tickle", "bite", "feed",
+            "comfy", "fluff", "lay", "tail"
+        };
+        case SRC_NEKOSLIFE: return {
+            "hug", "pat", "cuddle", "kiss", "slap", "poke", "tickle", "smug", "baka", "feed"
+        };
     }
     return {};
 }
 
 static std::string safebooru_tags(const std::string &cat, bool &is_preset) {
     is_preset = true;
-    if (cat == "Chibi Transparente") return "chibi+animated_gif+transparent_background";
-    if (cat == "Anime Transparente") return "1girl+animated_gif+transparent_background";
-    if (cat == "Miku Transparente")  return "hatsune_miku+animated_gif+transparent_background";
-    if (cat == "Neko Transparente")  return "cat_ears+animated_gif+transparent_background";
-    if (cat == "Chibi GIF")          return "chibi+animated_gif";
-    if (cat == "Chibi Dança")        return "chibi+dance+animated_gif";
-    if (cat == "Dança")              return "dance+animated_gif";
-    if (cat == "Comédia")            return "comedy+animated_gif";
-    if (cat == "Ação")               return "fighting+animated_gif";
-    if (cat == "Waifus")             return "1girl+animated_gif";
-    if (cat == "Pixel Art")          return "pixel_art+animated_gif";
-    if (cat == "Naruto")             return "naruto+animated_gif";
-    if (cat == "Frieren")            return "frieren+animated_gif";
-    if (cat == "Bocchi")             return "gotoh_hitori+animated_gif";
-    if (cat == "Dragon Ball")        return "dragon_ball+animated_gif";
-    if (cat == "One Piece")          return "one_piece+animated_gif";
-    if (cat == "Hololive")           return "hololive+animated_gif";
-    if (cat == "Genshin")            return "genshin_impact+animated_gif";
-    if (cat == "Pokemon")            return "pokemon+animated_gif";
+    if (cat == "Chibi Transparente")   return "chibi+animated_gif+transparent_background";
+    if (cat == "Anime Transparente")   return "1girl+animated_gif+transparent_background";
+    if (cat == "Miku Transparente")    return "hatsune_miku+animated_gif+transparent_background";
+    if (cat == "Neko Transparente")    return "cat_ears+animated_gif+transparent_background";
+    if (cat == "Sticker Animado")      return "transparent_background+animated_gif+solo";
+    if (cat == "Vtuber Transparente")  return "virtual_youtuber+animated_gif+transparent_background";
+    if (cat == "Bocchi Transparente")  return "gotoh_hitori+animated_gif+transparent_background";
+    if (cat == "Frieren Transparente") return "frieren+animated_gif+transparent_background";
+    if (cat == "Pixel Chibi")          return "chibi+pixel_art+animated_gif";
+    if (cat == "Chibi GIF")            return "chibi+animated_gif";
+    if (cat == "Chibi Dança")          return "chibi+dance+animated_gif";
+    if (cat == "Dança")                return "dance+animated_gif";
+    if (cat == "Comédia")              return "comedy+animated_gif";
+    if (cat == "Ação")                 return "fighting+animated_gif";
+    if (cat == "Waifus")               return "1girl+animated_gif";
+    if (cat == "Pixel Art")            return "pixel_art+animated_gif";
+    if (cat == "Naruto")               return "naruto+animated_gif";
+    if (cat == "Frieren")              return "frieren+animated_gif";
+    if (cat == "Bocchi")               return "gotoh_hitori+animated_gif";
+    if (cat == "Dragon Ball")          return "dragon_ball+animated_gif";
+    if (cat == "One Piece")            return "one_piece+animated_gif";
+    if (cat == "Hololive")             return "hololive+animated_gif";
+    if (cat == "Genshin")              return "genshin_impact+animated_gif";
+    if (cat == "Pokemon")              return "pokemon+animated_gif";
     is_preset = false;
     // Free search: DO NOT force transparent_background so characters like "naruto", "goku", etc. always return GIFs!
     return url_encode_tag(cat) + "+animated_gif";
 }
 
 static std::string danbooru_tags(const std::string &cat) {
-    if (cat == "GIF Transparente") return "animated_gif+transparent_background";
-    if (cat == "Chibi GIF")        return "chibi+animated_gif";
-    if (cat == "Dança")            return "dance+animated_gif";
-    if (cat == "Comédia")          return "comedy+animated_gif";
-    if (cat == "Ação")             return "fighting+animated_gif";
-    if (cat == "Waifus")           return "1girl+animated_gif+rating:g";
-    if (cat == "Frieren")          return "frieren+animated_gif";
-    if (cat == "Hatsune Miku")     return "hatsune_miku+animated_gif";
-    if (cat == "Naruto")           return "naruto+animated_gif";
-    if (cat == "Pixel Art")        return "pixel_art+animated_gif";
+    // Danbooru anonymous API limits queries to 2 tags (HTTP 422 otherwise); rating g/s is checked client-side.
+    if (cat == "GIF Transparente")   return "animated_gif+transparent_background";
+    if (cat == "Chibi Transparente") return "chibi+animated_gif";
+    if (cat == "Anime Transparente") return "animated_gif+transparent_background";
+    if (cat == "Chibi GIF")          return "chibi+animated_gif";
+    if (cat == "Dança")              return "dance+animated_gif";
+    if (cat == "Comédia")            return "comedy+animated_gif";
+    if (cat == "Ação")               return "fighting+animated_gif";
+    if (cat == "Waifus")             return "1girl+animated_gif";
+    if (cat == "Frieren")            return "frieren+animated_gif";
+    if (cat == "Hatsune Miku")       return "hatsune_miku+animated_gif";
+    if (cat == "Bocchi")             return "gotoh_hitori+animated_gif";
+    if (cat == "Naruto")             return "naruto+animated_gif";
+    if (cat == "Pixel Art")          return "pixel_art+animated_gif";
     return url_encode_tag(cat) + "+animated_gif";
 }
 
@@ -2918,6 +2939,26 @@ static void start_online_fetch(OnlineSource src, const std::string &cat, bool ap
                     }
                 }
             }
+        } else if (src == SRC_PURRBOT || src == SRC_NEKOSLIFE) {
+            const bool is_pb = (src == SRC_PURRBOT);
+            res->source_name = is_pb ? "purrbot" : "nekos.life";
+            const char *jkey = is_pb ? "link" : "url";
+            std::set<std::string> seen;
+            for (int i = 0; i < 8; i++) {
+                if (G.quitting.load() || G.online_gen.load() != gen) break;
+                std::string api = is_pb
+                    ? ("https://api.purrbot.site/v2/img/sfw/" + cat + "/gif")
+                    : ("https://nekos.life/api/v2/img/" + cat);
+                std::vector<uint8_t> ob;
+                if (http_get_bytes(api, ob)) {
+                    std::string body(ob.begin(), ob.end());
+                    std::string fu;
+                    if (json_extract_str(body, jkey, fu) && fu.size() > 4 &&
+                        lower_ascii(fu.substr(fu.size() - 4)) == ".gif" && seen.insert(fu).second) {
+                        res->items.push_back({cat + " #" + std::to_string(res->items.size() + 1), fu});
+                    }
+                }
+            }
         }
         HWND tgt = G.launcher_atomic.load();
         if (!G.quitting.load() && G.online_gen.load() == gen && tgt) {
@@ -3035,12 +3076,13 @@ enum HitKind {
     HK_TAB_ACTIVE, HK_TAB_LIBRARY, HK_TAB_ONLINE, HK_TAB_SETTINGS, HK_TAB_ABOUT,
     HK_GITHUB,
     HK_UPDATE,
+    HK_HOME_UPD,
     HK_QUIT,
     HK_ALL_PAUSE, HK_ALL_HIDE, HK_ALL_CENTER, HK_ALL_CLEAR,
     HK_ACT_SLIDER, HK_ACT_PAUSE, HK_ACT_LOCK, HK_ACT_REP, HK_ACT_CENTER, HK_ACT_DL, HK_ACT_DEL,
     HK_LIB_ADD, HK_LIB_DL, HK_LIB_DEL, HK_LIB_OPEN_DIR,
     HK_ONL_CAT, HK_ONL_ADD, HK_ONL_SAVE, HK_ONL_DL, HK_ONL_MORE, HK_ONL_REFRESH,
-    HK_SET_LANG, HK_SET_THEME, HK_SET_TRAY, HK_SET_MIN, HK_SET_TOP, HK_SET_IDLE, HK_SET_LOCKNEW, HK_SET_SCROLL, HK_SET_RESTORE, HK_SET_AUTO,
+    HK_SET_LANG, HK_SET_THEME, HK_SET_TRAY, HK_SET_MIN, HK_SET_TOP, HK_SET_IDLE, HK_SET_LOCKNEW, HK_SET_SCROLL, HK_SET_RESTORE, HK_SET_AUTO, HK_SET_AUTO_UPD,
     HK_EMPTY_LOCAL, HK_EMPTY_ONLINE
 };
 
@@ -3321,82 +3363,77 @@ static void draw_toggle_row(HDC hdc, int x, int y, int w,
     if (enabled) G.hits.push_back({rc, hit_kind, 0, ""});
 }
 
-// Render silky-smooth dynamic blurred pink ambient glow (M3 Dark Obsidian & M3 Light Sakura Blossom)
+// Pre-render 3 soft radial pink gradient bitmaps (zero std::exp() per frame -> silky ~30 FPS!)
+static std::unique_ptr<Bitmap> make_win_radial_blob(BYTE r, BYTE g, BYTE b, float peak_alpha) {
+    const int S = App::ORB_BLOB_SIZE;
+    auto bmp = std::make_unique<Bitmap>(S, S, PixelFormat32bppPARGB);
+    Graphics gr(bmp.get());
+    gr.Clear(Color(0, 0, 0, 0));
+    gr.SetSmoothingMode(SmoothingModeAntiAlias);
+    GraphicsPath path;
+    path.AddEllipse(0.0f, 0.0f, (REAL)S, (REAL)S);
+    PathGradientBrush pgb(&path);
+    pgb.SetCenterPoint(PointF(S * 0.5f, S * 0.5f));
+    pgb.SetCenterColor(Color((BYTE)(peak_alpha * 255.0f), r, g, b));
+    Color colors[5] = {
+        Color(0, r, g, b),
+        Color((BYTE)(peak_alpha * 0.12f * 255.0f), r, g, b),
+        Color((BYTE)(peak_alpha * 0.36f * 255.0f), r, g, b),
+        Color((BYTE)(peak_alpha * 0.72f * 255.0f), r, g, b),
+        Color((BYTE)(peak_alpha * 255.0f), r, g, b)
+    };
+    REAL pos[5] = { 0.0f, 0.24f, 0.50f, 0.76f, 1.0f };
+    pgb.SetInterpolationColors(colors, pos, 5);
+    gr.FillPath(&pgb, &path);
+    return bmp;
+}
+
+static void ensure_win_orb_blobs() {
+    if (G.orb_blobs_ready && G.orb_blobs_light == g_is_light) return;
+    if (g_is_light) {
+        G.orb_blobs[0] = make_win_radial_blob(255, 108, 178, 0.24f);
+        G.orb_blobs[1] = make_win_radial_blob(235, 138, 245, 0.18f);
+        G.orb_blobs[2] = make_win_radial_blob(255, 168, 204, 0.16f);
+    } else {
+        G.orb_blobs[0] = make_win_radial_blob(255, 72, 158, 0.38f);
+        G.orb_blobs[1] = make_win_radial_blob(230, 92, 204, 0.28f);
+        G.orb_blobs[2] = make_win_radial_blob(255, 122, 184, 0.18f);
+    }
+    G.orb_blobs_light = g_is_light;
+    G.orb_blobs_ready = true;
+}
+
+// Render silky-smooth animated radial pink backdrop (M3 Dark Obsidian & M3 Light Sakura Blossom)
 static void draw_ambient_pink_orb_bg(HDC hdc, int W, int H, int sidebar_w) {
-    if (!G.ensure_orb_buffer(hdc) || !G.orb_bits) {
-        RECT r{0, 0, W, H};
-        FillRect(hdc, &r, G.brBg);
-        return;
-    }
-    if (G.orb_t != G.orb_last_t || W != G.orb_last_w || H != G.orb_last_h ||
-        sidebar_w != G.orb_last_sb || g_is_light != G.orb_last_light) {
-        G.orb_last_t = G.orb_t;
-        G.orb_last_w = W;
-        G.orb_last_h = H;
-        G.orb_last_sb = sidebar_w;
-        G.orb_last_light = g_is_light;
-        const double t = G.orb_t;
-        const double cx1 = 0.62 + 0.24 * std::sin(t * 0.42);
-        const double cy1 = 0.44 + 0.26 * std::cos(t * 0.31);
-        const double r1  = 0.48 + 0.045 * std::sin(t * 0.55);
-        const double k1  = 2.8 / (r1 * r1);
+    ensure_win_orb_blobs();
+    Graphics g(hdc);
+    g.SetCompositingMode(CompositingModeSourceCopy);
+    SolidBrush baseBr(g_is_light ? Color(255, 255, 247, 251) : Color(255, 8, 9, 15));
+    g.FillRectangle(&baseBr, 0, 0, W, H);
 
-        const double cx2 = 0.28 + 0.22 * std::cos(t * 0.27 + 1.2);
-        const double cy2 = 0.72 + 0.20 * std::sin(t * 0.37 + 0.8);
-        const double r2  = 0.40 + 0.035 * std::cos(t * 0.48);
-        const double k2  = 3.1 / (r2 * r2);
+    g.SetCompositingMode(CompositingModeSourceOver);
+    g.SetInterpolationMode(InterpolationModeBilinear);
+    const double t = G.orb_t;
+    const double m = std::max((double)W, (double)H);
 
-        const double cx3 = 0.45 + 0.30 * std::sin(t * 0.21 + 2.4);
-        const double cy3 = 0.14 + 0.14 * std::cos(t * 0.29 + 1.6);
-        const double k3  = 3.6 / (0.32 * 0.32);
+    auto draw_blob = [&](int idx, double cx, double cy, double rx, double ry) {
+        if (!G.orb_blobs[idx]) return;
+        g.DrawImage(G.orb_blobs[idx].get(),
+                    (REAL)(cx - rx), (REAL)(cy - ry),
+                    (REAL)(rx * 2.0), (REAL)(ry * 2.0));
+    };
 
-        const double aspect = (double)W / std::max(1.0, (double)H);
-        const double a2 = aspect * aspect;
-        const int sb_x = std::clamp((int)std::lround((double)sidebar_w * App::ORB_W / std::max(1, W)), 0, App::ORB_W);
+    double r1 = m * (0.44 + 0.055 * std::sin(t * 0.57));
+    double r2 = m * (0.38 + 0.048 * std::cos(t * 0.49));
+    double r3 = m * (0.31 + 0.035 * std::sin(t * 0.44 + 0.5));
 
-        for (int y = 0; y < App::ORB_H; y++) {
-            double v = (y + 0.5) / App::ORB_H;
-            double dy1 = (v - cy1) * (v - cy1);
-            double dy2 = (v - cy2) * (v - cy2);
-            double dy3 = (v - cy3) * (v - cy3);
-            uint32_t *row = G.orb_bits + y * App::ORB_W;
-            for (int x = 0; x < App::ORB_W; x++) {
-                double u = (x + 0.5) / App::ORB_W;
-                double dx1 = (u - cx1) * (u - cx1) * a2;
-                double dx2 = (u - cx2) * (u - cx2) * a2;
-                double dx3 = (u - cx3) * (u - cx3) * a2;
+    draw_blob(0, W * (0.62 + 0.26 * std::sin(t * 0.42)),       H * (0.44 + 0.28 * std::cos(t * 0.31)),       r1 * 1.12, r1 * 0.92);
+    draw_blob(1, W * (0.28 + 0.24 * std::cos(t * 0.27 + 1.2)), H * (0.72 + 0.22 * std::sin(t * 0.37 + 0.8)), r2 * 1.06, r2 * 0.94);
+    draw_blob(2, W * (0.48 + 0.32 * std::sin(t * 0.22 + 2.4)), H * (0.16 + 0.16 * std::cos(t * 0.30 + 1.6)), r3 * 1.18, r3 * 0.88);
 
-                double r, g, b;
-                if (g_is_light) {
-                    double w1 = std::exp(-(dx1 + dy1) * k1) * 0.26;
-                    double w2 = std::exp(-(dx2 + dy2) * k2) * 0.20;
-                    double w3 = std::exp(-(dx3 + dy3) * k3) * 0.14;
-                    r = 255.0 - w1 * 6.0  - w2 * 16.0 - w3 * 2.0;
-                    g = 247.0 - w1 * 72.0 - w2 * 48.0 - w3 * 28.0;
-                    b = 251.0 - w1 * 38.0 - w2 * 12.0 - w3 * 18.0;
-                    if (x < sb_x) { r = r * 0.99; g = g * 0.975; b = b * 0.985; }
-                } else {
-                    double w1 = std::exp(-(dx1 + dy1) * k1) * 0.42;
-                    double w2 = std::exp(-(dx2 + dy2) * k2) * 0.30;
-                    double w3 = std::exp(-(dx3 + dy3) * k3) * 0.16;
-                    r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
-                    g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
-                    b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
-                    if (x < sb_x) { r *= 0.56; g *= 0.56; b *= 0.60; }
-                }
-                double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
-                uint32_t ri = (uint32_t)std::clamp((int)(r + dith), 0, 255);
-                uint32_t gi = (uint32_t)std::clamp((int)(g + dith), 0, 255);
-                uint32_t bi = (uint32_t)std::clamp((int)(b + dith), 0, 255);
-                row[x] = 0xFF000000u | (ri << 16) | (gi << 8) | bi;
-            }
-        }
-    }
-
-    int old_mode = SetStretchBltMode(hdc, HALFTONE);
-    SetBrushOrgEx(hdc, 0, 0, nullptr);
-    StretchBlt(hdc, 0, 0, W, H, G.orb_dc, 0, 0, App::ORB_W, App::ORB_H, SRCCOPY);
-    SetStretchBltMode(hdc, old_mode);
+    // Subtle frosted sidebar scrim for clear M3 hierarchy
+    SolidBrush sbBr(g_is_light ? Color(180, 255, 242, 248) : Color(158, 13, 15, 22));
+    g.FillRectangle(&sbBr, 0, 0, sidebar_w, H);
 }
 
 static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
@@ -3421,8 +3458,8 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     MoveToEx(hdc, SB_W, 0, nullptr); LineTo(hdc, SB_W, H);
     SelectObject(hdc, op);
 
-    // Larger, sharper pink chibi logo in sidebar header (50x50!)
-    DrawIconEx(hdc, 16, 16, G.hIcon, 50, 50, 0, nullptr, DI_NORMAL);
+    // Crisp high-res bicubic-downscaled pink chibi logo in sidebar header (52x52!)
+    draw_sharp_logo(hdc, 15, 14, 52);
     SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, G.fTitle);
     SetTextColor(hdc, CLR_TEXT);
@@ -3431,7 +3468,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.7.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.8.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -3469,16 +3506,16 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         G.hits.push_back({nrc, nav_hk[i], i, ""});
     }
 
-    // Footer: GitHub pill + discreet Update pill + Quit
+    // Footer: GitHub pill + Quit (generous bottom margin)
     {
-        RECT ghrc{14, H - 126, SB_W - 14, H - 90};
+        RECT ghrc{14, H - 92, SB_W - 14, H - 58};
         bool ghhov = (G.hover_hit == (int)G.hits.size());
         Color bgc = g_is_light ? (ghhov ? Color(246, 255, 240, 246) : Color(196, 255, 255, 255))
                                : (ghhov ? Color(40, 255, 118, 184)  : Color(18, 255, 255, 255));
         Color bdc = ghhov ? (g_is_light ? Color(90, 184, 41, 111) : Color(96, 255, 140, 194))
                           : (g_is_light ? Color(32, 90, 30, 60)   : Color(24, 255, 255, 255));
-        gdi_m3_surface(hdc, ghrc.left, ghrc.top, ghrc.right - ghrc.left, 36, 18, bgc, bdc, false);
-        draw_ui_icon(hdc, HK_GITHUB, (REAL)(ghrc.left + 24), (REAL)(ghrc.top + 18), 18.0f, ghhov ? CLR_PINK : CLR_TEXT);
+        gdi_m3_surface(hdc, ghrc.left, ghrc.top, ghrc.right - ghrc.left, 34, 17, bgc, bdc, false);
+        draw_ui_icon(hdc, HK_GITHUB, (REAL)(ghrc.left + 24), (REAL)(ghrc.top + 17), 16.0f, ghhov ? CLR_PINK : CLR_TEXT);
         SelectObject(hdc, G.fBold);
         SetTextColor(hdc, ghhov ? CLR_PINK : CLR_TEXT);
         RECT ght{ghrc.left + 44, ghrc.top, ghrc.right - 12, ghrc.bottom};
@@ -3486,31 +3523,13 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         G.hits.push_back({ghrc, HK_GITHUB, 0, ""});
     }
     {
-        RECT urc{14, H - 84, SB_W - 14, H - 54};
-        bool uhov = (G.hover_hit == (int)G.hits.size());
-        Color bgc = G.update_available
-            ? (g_is_light ? Color(36, 184, 41, 111) : Color(42, 255, 118, 184))
-            : (uhov ? (g_is_light ? Color(20, 184, 41, 111) : Color(26, 255, 118, 184)) : Color(0, 0, 0, 0));
-        Color bdc = G.update_available
-            ? (g_is_light ? Color(100, 184, 41, 111) : Color(108, 255, 140, 194))
-            : (g_is_light ? Color(28, 90, 30, 60)    : Color(18, 255, 255, 255));
-        gdi_m3_surface(hdc, urc.left, urc.top, urc.right - urc.left, 30, 15, bgc, bdc, false);
-        COLORREF ufg = (G.update_available || uhov) ? CLR_PINK : CLR_MUTED;
-        draw_ui_icon(hdc, HK_UPDATE, (REAL)(urc.left + 24), (REAL)(urc.top + 15), 14.0f, ufg);
-        SelectObject(hdc, G.fSm);
-        SetTextColor(hdc, ufg);
-        RECT ut{urc.left + 44, urc.top, urc.right - 12, urc.bottom};
-        DrawTextW(hdc, TW(STR_BTN_CHECK_UPDATE).c_str(), -1, &ut, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        G.hits.push_back({urc, HK_UPDATE, 0, ""});
-    }
-    {
-        RECT qrc{14, H - 48, SB_W - 14, H - 14};
+        RECT qrc{14, H - 52, SB_W - 14, H - 20};
         bool qhov = (G.hover_hit == (int)G.hits.size());
         if (qhov) {
-            gdi_m3_surface(hdc, qrc.left, qrc.top, qrc.right - qrc.left, 34, 17,
+            gdi_m3_surface(hdc, qrc.left, qrc.top, qrc.right - qrc.left, 32, 16,
                            g_is_light ? Color(18, 90, 30, 60) : Color(18, 255, 255, 255), Color(0, 0, 0, 0), false);
         }
-        draw_ui_icon(hdc, HK_QUIT, (REAL)(qrc.left + 24), (REAL)(qrc.top + 17), 16.0f, qhov ? CLR_TEXT : CLR_MUTED);
+        draw_ui_icon(hdc, HK_QUIT, (REAL)(qrc.left + 24), (REAL)(qrc.top + 16), 15.0f, qhov ? CLR_TEXT : CLR_MUTED);
         SelectObject(hdc, G.fSm);
         SetTextColor(hdc, qhov ? CLR_TEXT : CLR_MUTED);
         RECT qt{qrc.left + 44, qrc.top, qrc.right - 12, qrc.bottom};
@@ -3518,9 +3537,24 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         G.hits.push_back({qrc, HK_QUIT, 0, ""});
     }
 
+    // Discreet icon-only Updates button tucked into the top-right corner of the app
+    {
+        RECT urc{W - 42, 10, W - 14, 38};
+        bool uhov = (G.hover_hit == (int)G.hits.size());
+        if (uhov || G.update_available) {
+            Color bgc = G.update_available
+                ? (g_is_light ? Color(36, 184, 41, 111) : Color(42, 255, 118, 184))
+                : (g_is_light ? Color(22, 90, 30, 60)   : Color(24, 255, 255, 255));
+            gdi_m3_surface(hdc, urc.left, urc.top, 28, 28, 14, bgc, Color(0, 0, 0, 0), false);
+        }
+        COLORREF ufg = G.update_available ? CLR_PINK : (uhov ? CLR_TEXT : CLR_MUTED);
+        draw_ui_icon(hdc, HK_UPDATE, (REAL)(urc.left + 14), (REAL)(urc.top + 14), 15.0f, ufg);
+        G.hits.push_back({urc, HK_HOME_UPD, 0, ""});
+    }
+
     int CX = SB_W + 28;
     int CW = std::max(100, W - SB_W - 56);
-    int Y0 = 22 + (int)std::lround((1.0 - (1.0 - std::pow(1.0 - std::clamp(G.tab_anim_t, 0.0, 1.0), 3.0))) * 10.0);
+    int Y0 = 28 + (int)std::lround((1.0 - (1.0 - std::pow(1.0 - std::clamp(G.tab_anim_t, 0.0, 1.0), 3.0))) * 10.0);
 
     if (G.tab == TAB_ACTIVE) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
@@ -3690,21 +3724,19 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         }
     } else if (G.tab == TAB_ONLINE) {
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
-        RECT hr{CX, Y0, CX + CW - 290, Y0 + 30};
+        RECT hr{CX, Y0, CX + CW, Y0 + 30};
         DrawTextW(hdc, TW(STR_ONL_TITLE).c_str(), -1, &hr, DT_LEFT | DT_SINGLELINE);
         SelectObject(hdc, G.fSm); SetTextColor(hdc, CLR_MUTED);
-        RECT sr{CX, Y0 + 31, CX + CW - 290, Y0 + 49};
+        RECT sr{CX, Y0 + 31, CX + CW, Y0 + 49};
         DrawTextW(hdc, TW(STR_ONL_SUB).c_str(), -1, &sr, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-        draw_btn(hdc, {CX + CW - 38, Y0 + 8, CX + CW, Y0 + 38}, L"↻", false, HK_ONL_REFRESH);
 
-        int py = Y0 + 58;
-        if (G.online_src == SRC_SAFEBOORU && G.search_edit) {
-            // Sleek M3 pill container behind the EDIT control
-            gdi_m3_surface(hdc, CX, py, CW, 36, 18,
-                           g_is_light ? Color(225, 255, 255, 255) : Color(190, 20, 23, 34),
-                           g_is_light ? Color(36, 90, 30, 60)     : Color(28, 255, 255, 255), false);
-            py += 46;
-        }
+        int py = Y0 + 56;
+        // Unified compact M3 toolbar: Search + Source ComboBox + Refresh button
+        gdi_m3_surface(hdc, CX, py, CW, 42, 18,
+                       g_is_light ? Color(210, 255, 255, 255) : Color(172, 20, 23, 34),
+                       g_is_light ? Color(32, 90, 30, 60)     : Color(24, 255, 255, 255), false);
+        draw_btn(hdc, {CX + CW - 40, py + 6, CX + CW - 6, py + 36}, L"↻", false, HK_ONL_REFRESH);
+        py += 50;
 
         auto cats = categories_for_src(G.online_src);
         int px = CX;
@@ -3846,14 +3878,15 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_LOCKNEW), TW(STR_SET_LOCKNEW_SUB), G.settings.lock_new_gifs, HK_SET_LOCKNEW, 4); y += 72;
         draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_SCROLL), TW(STR_SET_SCROLL_SUB), G.settings.scroll_resize, HK_SET_SCROLL, 5); y += 72;
         draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_RESTORE), TW(STR_SET_RESTORE_SUB), G.settings.restore_session, HK_SET_RESTORE, 6); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_WIN), TW(STR_SET_AUTO_WIN_SUB), G.settings.autostart, HK_SET_AUTO, 7);
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_WIN), TW(STR_SET_AUTO_WIN_SUB), G.settings.autostart, HK_SET_AUTO, 7); y += 72;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_UPDATE), TW(STR_SET_AUTO_UPDATE_SUB), G.settings.auto_update, HK_SET_AUTO_UPD, 8);
         G.content_h = y + G.scroll_y + 96;
     } else if (G.tab == TAB_ABOUT) {
         int cy = std::max(56, (H - 310) / 2);
-        DrawIconEx(hdc, CX + (CW - 128) / 2, cy, G.hIcon, 128, 128, 0, nullptr, DI_NORMAL);
+        draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.7.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.8.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -3887,20 +3920,6 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     }
 }
 
-static void blit_strip_update(HWND hwnd, ThumbStrip *s) {
-    if (!s || !s->rect_valid || !G.back_dc) return;
-    HBITMAP bm = s->current();
-    if (!bm) return;
-    RECT rc; GetClientRect(hwnd, &rc);
-    if (s->last_rect.bottom <= G.content_top || s->last_rect.top >= rc.bottom) return;
-    HDC tmp = G.get_scratch_dc(G.back_dc);
-    if (!tmp) return;
-    HGDIOBJ old = SelectObject(tmp, bm);
-    BitBlt(G.back_dc, s->last_rect.left, s->last_rect.top, s->w, s->h, tmp, 0, 0, SRCCOPY);
-    SelectObject(tmp, old);
-    InvalidateRect(hwnd, &s->last_rect, FALSE);
-}
-
 static void refresh_cardview() {
     if (G.launcher && IsWindowVisible(G.launcher)) {
         InvalidateRect(G.launcher, nullptr, FALSE);
@@ -3914,16 +3933,21 @@ static void layout_native_controls() {
     const int SB_W = 236;
     int CX = SB_W + 28;
     int CW = std::max(100, W - SB_W - 56);
-    int Y0 = 22;
+    int Y0 = 28;
+    int py = Y0 + 56;
+    int combo_w = 222;
+    int search_w = std::max(80, CW - combo_w - 68);
+    if (G.search_edit) {
+        BOOL show = (G.tab == TAB_ONLINE);
+        BOOL can_search = (G.online_src == SRC_SAFEBOORU || G.online_src == SRC_DANBOORU);
+        EnableWindow(G.search_edit, can_search);
+        if (show) SetWindowPos(G.search_edit, nullptr, CX + 14, py + 11, search_w, 20, SWP_NOZORDER | SWP_NOACTIVATE);
+        ShowWindow(G.search_edit, show ? SW_SHOW : SW_HIDE);
+    }
     if (G.src_combo) {
         BOOL show = (G.tab == TAB_ONLINE);
-        if (show) SetWindowPos(G.src_combo, nullptr, CX + CW - 278, Y0 + 9, 234, 240, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (show) SetWindowPos(G.src_combo, nullptr, CX + CW - 48 - combo_w, py + 8, combo_w, 240, SWP_NOZORDER | SWP_NOACTIVATE);
         ShowWindow(G.src_combo, show ? SW_SHOW : SW_HIDE);
-    }
-    if (G.search_edit) {
-        BOOL show = (G.tab == TAB_ONLINE && G.online_src == SRC_SAFEBOORU);
-        if (show) SetWindowPos(G.search_edit, nullptr, CX + 12, Y0 + 66, std::max(40, CW - 24), 20, SWP_NOZORDER | SWP_NOACTIVATE);
-        ShowWindow(G.search_edit, show ? SW_SHOW : SW_HIDE);
     }
 }
 
@@ -3950,7 +3974,8 @@ static void switch_tab(LauncherTab t) {
 
 static void start_launcher_anim_timer() {
     if (G.launcher && !G.launcher_anim_on) {
-        SetTimer(G.launcher, TIMER_ANIM_GRID, 120, nullptr);
+        G.orb_last_ms = GetTickCount64();
+        SetTimer(G.launcher, TIMER_ANIM_GRID, 33, nullptr);
         G.launcher_anim_on = true;
     }
 }
@@ -3980,10 +4005,11 @@ static void show_launcher() {
     start_launcher_anim_timer();
 }
 
-static void start_github_update_check() {
+static void start_github_update_check(bool silent = false) {
     if (G.update_checking) return;
     G.update_checking = true;
-    show_toast(TW(STR_UPD_CHECKING));
+    G.update_silent = silent;
+    if (!silent) show_toast(TW(STR_UPD_CHECKING));
     std::thread([]() {
         std::vector<uint8_t> bytes;
         bool ok = http_get_bytes(APP_RELEASES_API, bytes, 1024 * 1024);
@@ -4025,7 +4051,30 @@ static void handle_hit_click(const App::Hit &h) {
         case HK_TAB_SETTINGS: switch_tab(TAB_SETTINGS); break;
         case HK_TAB_ABOUT:    switch_tab(TAB_ABOUT); break;
         case HK_GITHUB:       open_github_url(); break;
-        case HK_UPDATE:       start_github_update_check(); break;
+        case HK_UPDATE:       start_github_update_check(false); break;
+        case HK_HOME_UPD: {
+            POINT pt; GetCursorPos(&pt);
+            HMENU um = CreatePopupMenu();
+            wchar_t vbuf[128];
+            swprintf_s(vbuf, TW(STR_UPD_MENU_VER).c_str(), APP_VERSION_W);
+            AppendMenuW(um, MF_STRING | MF_DISABLED | MF_GRAYED, 0, vbuf);
+            AppendMenuW(um, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(um, MF_STRING, 701, TW(STR_UPD_CHECK_NOW).c_str());
+            AppendMenuW(um, MF_STRING | (G.settings.auto_update ? MF_CHECKED : 0), 702, TW(STR_UPD_AUTO_LABEL).c_str());
+            SetForegroundWindow(G.launcher);
+            UINT sel = TrackPopupMenu(um, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, G.launcher, nullptr);
+            DestroyMenu(um);
+            if (sel == 701) {
+                start_github_update_check(false);
+            } else if (sel == 702) {
+                G.settings.auto_update = !G.settings.auto_update;
+                save_config();
+                start_ui_anim_burst();
+                refresh_cardview();
+                if (G.settings.auto_update) start_github_update_check(false);
+            }
+            break;
+        }
         case HK_QUIT:
             G.quitting = true;
             G.launcher_atomic = nullptr;
@@ -4233,6 +4282,11 @@ static void handle_hit_click(const App::Hit &h) {
             apply_autostart(G.settings.autostart);
             save_config(); start_ui_anim_burst(); refresh_cardview();
             break;
+        case HK_SET_AUTO_UPD:
+            G.settings.auto_update = !G.settings.auto_update;
+            save_config(); start_ui_anim_burst(); refresh_cardview();
+            if (G.settings.auto_update) start_github_update_check(false);
+            break;
         default: break;
     }
 }
@@ -4254,12 +4308,14 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                                           0, 0, 234, 240, hwnd, (HMENU)3001, G.hInst, nullptr);
             SendMessageW(G.src_combo, WM_SETFONT, (WPARAM)G.fBody, TRUE);
             const wchar_t *srcs[] = {
-                L"Safebooru (GIF + Personagens)",
-                L"Danbooru (GIF Animado SFW)",
+                L"Safebooru (Chibi + Anime)",
+                L"Danbooru (SFW Animado)",
                 L"nekos.best (Reações & Dança)",
                 L"OtakuGIFs (Comédia & Ação)",
                 L"Kawaii.red (GIFs Anime)",
-                L"Chibi Showcase (LofiBot)"
+                L"Chibi Showcase (LofiBot)",
+                L"PurrBot (Cute & Reações)",
+                L"nekos.life (Reações GIF)"
             };
             for (auto *s : srcs) SendMessageW(G.src_combo, CB_ADDSTRING, 0, (LPARAM)s);
             SendMessageW(G.src_combo, CB_SETCURSEL, 0, 0);
@@ -4268,7 +4324,7 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             G.search_edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
                                             0, 0, 400, 20, hwnd, (HMENU)3002, G.hInst, nullptr);
             SendMessageW(G.search_edit, WM_SETFONT, (WPARAM)G.fBody, TRUE);
-            SendMessageW(G.search_edit, EM_SETCUEBANNER, TRUE, (LPARAM)L"Buscar personagem ou tag (ex: naruto, frieren, goku, bocchi) + Enter...");
+            SendMessageW(G.search_edit, EM_SETCUEBANNER, TRUE, (LPARAM)TW(STR_ONL_SEARCH).c_str());
 
             // Periodic gentle z-order safeguard (keeps overlays safe after Win+D / Explorer restart)
             SetTimer(hwnd, TIMER_ZORDER, 1200, nullptr);
@@ -4319,7 +4375,7 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_COMMAND:
             if (LOWORD(wp) == 3001 && HIWORD(wp) == CBN_SELCHANGE) {
                 int sel = (int)SendMessageW(G.src_combo, CB_GETCURSEL, 0, 0);
-                if (sel >= 0 && sel <= 5) {
+                if (sel >= 0 && sel <= 7) {
                     auto cats = categories_for_src((OnlineSource)sel);
                     start_online_fetch((OnlineSource)sel, cats.empty() ? "dance" : cats[0], false);
                 }
@@ -4440,12 +4496,13 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     G.tab_anim_t = std::clamp((double)(GetTickCount() - G.tab_anim_start) / 180.0, 0.0, 1.0);
                     if (G.tab_anim_t < 1.0) active = true;
                 }
-                bool targets[8] = {
+                bool targets[9] = {
                     G.settings.tray_enabled, G.settings.start_minimized, G.settings.always_on_top,
                     G.settings.idle_mode && !G.settings.always_on_top, G.settings.lock_new_gifs,
-                    G.settings.scroll_resize, G.settings.restore_session, G.settings.autostart
+                    G.settings.scroll_resize, G.settings.restore_session, G.settings.autostart,
+                    G.settings.auto_update
                 };
-                for (int i = 0; i < 8; i++) {
+                for (int i = 0; i < 9; i++) {
                     float tgt = targets[i] ? 1.0f : 0.0f;
                     if (!G.toggle_anim_init) { G.toggle_anim[i] = tgt; }
                     else {
@@ -4496,19 +4553,29 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 }
             } else if (wp == TIMER_ANIM_GRID && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
                 DWORD now = GetTickCount();
+                ULONGLONG now64 = GetTickCount64();
                 bool active_wnd = (GetForegroundWindow() == hwnd);
                 bool dirty = false;
-                if (active_wnd && (++G.orb_tick_div & 1) == 0) {
-                    G.orb_t += 0.16;
+                if (active_wnd) {
+                    double dt = (G.orb_last_ms > 0 && now64 >= G.orb_last_ms)
+                        ? std::clamp((double)(now64 - G.orb_last_ms) / 1000.0, 0.0, 0.12)
+                        : 0.033;
+                    G.orb_last_ms = now64;
+                    G.orb_t += dt * 0.95;
                     dirty = true;
+                } else {
+                    G.orb_last_ms = now64;
                 }
-                if (G.tab == TAB_ACTIVE) {
-                    if (G.overlays.empty() && G.mascot) dirty |= G.mascot->step(now);
-                    else for (auto &ov : G.overlays) if (ov->thumb) dirty |= ov->thumb->step(now);
-                } else if (G.tab == TAB_LIBRARY) {
-                    for (auto &li : G.library) if (li->preview) dirty |= li->preview->step(now);
-                } else if (G.tab == TAB_ONLINE) {
-                    for (auto &it : G.online) if (it->preview) dirty |= it->preview->step(now);
+                if (now - G.thumb_last_step_ms >= 90) {
+                    G.thumb_last_step_ms = now;
+                    if (G.tab == TAB_ACTIVE) {
+                        if (G.overlays.empty() && G.mascot) dirty |= G.mascot->step(now);
+                        else for (auto &ov : G.overlays) if (ov->thumb) dirty |= ov->thumb->step(now);
+                    } else if (G.tab == TAB_LIBRARY) {
+                        for (auto &li : G.library) if (li->preview) dirty |= li->preview->step(now);
+                    } else if (G.tab == TAB_ONLINE) {
+                        for (auto &it : G.online) if (it->preview) dirty |= it->preview->step(now);
+                    }
                 }
                 if (dirty) InvalidateRect(hwnd, nullptr, FALSE);
             }
@@ -4606,17 +4673,21 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case WM_APP_UPDATE_RESULT: {
             auto *res = reinterpret_cast<std::tuple<bool, std::string, std::string, std::string, std::string> *>(lp);
             if (res) {
+                bool silent = G.update_silent;
+                G.update_silent = false;
                 auto [ok, tag, html_url, asset_url, asset_name] = *res;
                 delete res;
                 if (!ok || tag.empty()) {
                     G.update_checking = false;
-                    show_toast(TW(STR_UPD_FAIL));
+                    if (!silent) show_toast(TW(STR_UPD_FAIL));
                 } else if (!is_newer_ver(tag, APP_VERSION_STR)) {
                     G.update_checking = false;
                     G.update_available = false;
-                    wchar_t msg[256];
-                    swprintf_s(msg, TW(STR_UPD_UP_TO_DATE).c_str(), APP_VERSION_W);
-                    show_toast(msg);
+                    if (!silent) {
+                        wchar_t msg[256];
+                        swprintf_s(msg, TW(STR_UPD_UP_TO_DATE).c_str(), APP_VERSION_W);
+                        show_toast(msg);
+                    }
                 } else {
                     G.update_available = true;
                     refresh_cardview();
@@ -4789,18 +4860,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     init_paths();
     load_config();
     {
-        bool initT[8] = {
+        bool initT[9] = {
             G.settings.tray_enabled, G.settings.start_minimized, G.settings.always_on_top,
             G.settings.idle_mode && !G.settings.always_on_top, G.settings.lock_new_gifs,
-            G.settings.scroll_resize, G.settings.restore_session, G.settings.autostart
+            G.settings.scroll_resize, G.settings.restore_session, G.settings.autostart,
+            G.settings.auto_update
         };
-        for (int i = 0; i < 8; i++) G.toggle_anim[i] = initT[i] ? 1.0f : 0.0f;
+        for (int i = 0; i < 9; i++) G.toggle_anim[i] = initT[i] ? 1.0f : 0.0f;
         G.toggle_anim_init = true;
     }
     apply_theme_now();
 
-    // Larger crisp icons matching tight-cropped pink chibi logo
-    G.hIcon     = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 128, 128, 0);
+    // Load sharp 256x256 PNG logo for high-quality bicubic GDI+ rendering + crisp Win32 icons
+    load_embedded_logo(hInst);
+    G.hIcon     = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 256, 256, 0);
     G.hIconSm   = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 48, 48, 0);
     G.hIconTray = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, 32, 32, 0);
 
@@ -4874,13 +4947,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         trim_working_set();
     }
 
+    if (G.settings.auto_update) {
+        start_github_update_check(true);
+    }
+
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && msg.hwnd == G.search_edit) {
             wchar_t q[256]{};
             GetWindowTextW(G.search_edit, q, 256);
             std::string q8 = trim_str(wide_to_utf8(q));
-            if (!q8.empty()) start_online_fetch(SRC_SAFEBOORU, q8, false);
+            OnlineSource target = (G.online_src == SRC_DANBOORU) ? SRC_DANBOORU : SRC_SAFEBOORU;
+            if (!q8.empty()) start_online_fetch(target, q8, false);
             continue;
         }
         TranslateMessage(&msg);
@@ -4908,6 +4986,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     for (HANDLE fh : G.loaded_fonts) RemoveFontMemResourceEx(fh);
     G.loaded_fonts.clear();
     G.gdiplus_fonts.reset();
+    for (int i = 0; i < 3; i++) G.orb_blobs[i].reset();
+    G.logo_bmp.reset();
+    if (G.logo_stream) { G.logo_stream->Release(); G.logo_stream = nullptr; }
     GdiplusShutdown(G.gdiToken);
     CoUninitialize();
     if (hMutex) CloseHandle(hMutex);

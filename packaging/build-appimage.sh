@@ -47,7 +47,7 @@ set -euo pipefail
 APPDIR="$(dirname "$(readlink -f "$0")")"
 export APPDIR
 export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export XDG_DATA_DIRS="${APPDIR}/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+export XDG_DATA_DIRS="${APPDIR}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 exec "${APPDIR}/usr/bin/gifanima" "$@"
 EOF
 chmod +x "$APPDIR/AppRun"

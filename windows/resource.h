@@ -3,6 +3,7 @@
 
 #define IDI_APP_ICON     101
 #define IDR_MASCOT_GIF   201
+#define IDR_LOGO_PNG     202
 #define IDR_FONT_DISPLAY 301
 #define IDR_FONT_UI_REG  302
 #define IDR_FONT_UI_SEMI 303
