@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.8.1";
-static const wchar_t *APP_VERSION_W = L"2.8.1";
+static const char *APP_VERSION_STR = "2.8.2";
+static const wchar_t *APP_VERSION_W = L"2.8.2";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -1177,24 +1177,32 @@ static std::wstring get_downloads_dir() {
     return out;
 }
 
-static bool save_file_to_downloads(const std::wstring &src, const std::wstring &pref_name, std::wstring &out_name) {
+static bool save_file_with_dialog(const std::wstring &src, const std::wstring &pref_name,
+                                  const wchar_t *filter, const wchar_t *def_ext, std::wstring &out_name) {
     if (!file_exists_w(src)) return false;
     std::wstring dl = get_downloads_dir();
     std::wstring clean = sanitize_filename_w(pref_name.empty() ? basename_w(src) : pref_name);
-    if (!is_gif_path(clean)) clean += L".gif";
-    std::wstring dst = dl + L"\\" + clean;
-    if (file_exists_w(dst)) {
-        size_t dot = clean.find_last_of(L'.');
-        std::wstring stem = dot != std::wstring::npos ? clean.substr(0, dot) : clean;
-        for (int n = 1; n < 1000; n++) {
-            clean = stem + L"_" + std::to_wstring(n) + L".gif";
-            dst = dl + L"\\" + clean;
-            if (!file_exists_w(dst)) break;
-        }
-    }
-    if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) return false;
-    out_name = clean;
+    wchar_t buf[MAX_PATH]{};
+    wcsncpy_s(buf, clean.c_str(), _TRUNCATE);
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = G.launcher;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrInitialDir = dl.c_str();
+    ofn.lpstrDefExt = def_ext;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+    if (!GetSaveFileNameW(&ofn)) return false;
+    if (!CopyFileW(src.c_str(), buf, FALSE)) return false;
+    out_name = basename_w(buf);
     return true;
+}
+
+static bool save_file_to_downloads(const std::wstring &src, const std::wstring &pref_name, std::wstring &out_name) {
+    return save_file_with_dialog(src, pref_name,
+                                 L"GIF/PNG Animado\0*.gif;*.png;*.apng\0Todos os Arquivos\0*.*\0",
+                                 L"gif", out_name);
 }
 
 static int parse_semver_num(const char *&p) {
@@ -3062,9 +3070,9 @@ static void release_inactive_tab_previews(LauncherTab keep) {
 
 static void show_toast(const std::wstring &msg) {
     G.toast_text = msg;
-    G.toast_until = GetTickCount() + 2600;
+    G.toast_until = GetTickCount() + 1850;
     if (G.launcher && IsWindowVisible(G.launcher)) {
-        SetTimer(G.launcher, TIMER_TOAST, 2650, nullptr);
+        SetTimer(G.launcher, TIMER_TOAST, 1900, nullptr);
         InvalidateRect(G.launcher, nullptr, FALSE);
     }
 }
@@ -3468,7 +3476,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.8.1").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.8.2").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -3886,7 +3894,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.8.1 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.8.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -4703,8 +4711,9 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                             bool dlok = http_get_bytes(dl_url, data, 64 * 1024 * 1024);
                             std::wstring dst;
                             if (dlok) {
-                                std::wstring dl = get_downloads_dir();
-                                dst = dl + L"\\" + utf8_to_wide(dl_name);
+                                std::wstring tmp_dir = G.cache_dir;
+                                mkdir_p_w(tmp_dir);
+                                dst = tmp_dir + L"\\" + utf8_to_wide(dl_name);
                                 FILE *fp = _wfopen(dst.c_str(), L"wb");
                                 if (fp) { fwrite(data.data(), 1, data.size(), fp); fclose(fp); }
                                 else dlok = false;
@@ -4729,11 +4738,14 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (u) {
                 auto [ok, nm, dst] = *u;
                 delete u;
-                if (ok) {
-                    wchar_t msg[320];
-                    swprintf_s(msg, TW(STR_UPD_DONE).c_str(), utf8_to_wide(nm).c_str());
-                    show_toast(msg);
-                    ShellExecuteW(G.launcher, L"open", get_downloads_dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                if (ok && file_exists_w(dst)) {
+                    std::wstring saved;
+                    if (save_file_with_dialog(dst, utf8_to_wide(nm), L"Executável\0*.exe\0Todos os Arquivos\0*.*\0", L"exe", saved)) {
+                        wchar_t msg[320];
+                        swprintf_s(msg, TW(STR_UPD_DONE).c_str(), saved.c_str());
+                        show_toast(msg);
+                    }
+                    DeleteFileW(dst.c_str());
                 } else {
                     show_toast(TW(STR_UPD_FAIL));
                 }

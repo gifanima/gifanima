@@ -2381,7 +2381,7 @@ static void spawn_launcher(Daemon *d, const char *arg1, const char *arg2) {
     /* Use cached 96x60 orb buffer with lean Cairo renderer (15x lower CPU than v2.5.0 & ~half RAM of GPU!) */
     if (pid == 0) {
         setenv("GIFANIMA_SOCK", d->sock_path, 1);
-        setenv("GSK_RENDERER", "cairo", 1);
+        /* Let GTK4 pick native GPU renderer (Vulkan/GL) for silky 60 FPS + lower CPU */
         if (arg1 && arg2) execl(d->launcher_bin, d->launcher_bin, arg1, arg2, (char *)NULL);
         else if (arg1) execl(d->launcher_bin, d->launcher_bin, arg1, (char *)NULL);
         else execl(d->launcher_bin, d->launcher_bin, (char *)NULL);

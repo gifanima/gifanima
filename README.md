@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.8.1-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.8.1" />
+    <img src="https://img.shields.io/badge/v2.8.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.8.2" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,7 +58,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.8.1
+## Novidades da v2.8.2
 
 - Corrigido o crash da aba Online no Linux (AppImage) quando `XDG_DATA_DIRS` estava vazio.
 - Fundo rosa reimplementado com 3 sprites radiais pré-renderizados em ~33 FPS.

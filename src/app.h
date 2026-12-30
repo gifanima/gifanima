@@ -14,7 +14,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.8.1"
+#define APP_VERSION     "2.8.2"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 #define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
@@ -182,6 +182,7 @@ struct _AppState {
     AdwApplication *gtk_app;
     GtkWidget *launcher_window;
     AdwToastOverlay *toast_overlay;
+    AdwToast *active_toast;
     AdwViewStack *view_stack;
     GtkWidget *nav_list;
 

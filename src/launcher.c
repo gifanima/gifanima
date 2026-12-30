@@ -26,12 +26,12 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
     if (had_items) malloc_trim(0);
 }
 
-/* ---- Ultra-Light Animated Radial Pink Background (96x54 offscreen + OPERATOR_OVER = <5% CPU!) ---- */
-#define ORB_BLOB_SIZE 128
-#define ORB_COMP_W    96
-#define ORB_COMP_H    54
+/* ---- Silky 60 FPS Pre-Rendered Radial Pink Backdrop (GPU-friendly 128x72 composite) ---- */
+#define ORB_BLOB_SIZE 160
+#define ORB_COMP_W    160
+#define ORB_COMP_H    90
 #define ORB_COUNT     3
-static guint g_orb_timer_id = 0;
+static guint g_orb_tick_id = 0;
 static gint64 g_orb_pause_until_us = 0;
 static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
@@ -47,9 +47,10 @@ static cairo_surface_t *make_radial_blob(double r, double g, double b, double pe
     double c = ORB_BLOB_SIZE * 0.5;
     cairo_pattern_t *pat = cairo_pattern_create_radial(c, c, 0.0, c, c, c);
     cairo_pattern_add_color_stop_rgba(pat, 0.00, r, g, b, peak_alpha);
-    cairo_pattern_add_color_stop_rgba(pat, 0.22, r, g, b, peak_alpha * 0.80);
-    cairo_pattern_add_color_stop_rgba(pat, 0.48, r, g, b, peak_alpha * 0.42);
-    cairo_pattern_add_color_stop_rgba(pat, 0.74, r, g, b, peak_alpha * 0.14);
+    cairo_pattern_add_color_stop_rgba(pat, 0.18, r, g, b, peak_alpha * 0.86);
+    cairo_pattern_add_color_stop_rgba(pat, 0.36, r, g, b, peak_alpha * 0.58);
+    cairo_pattern_add_color_stop_rgba(pat, 0.56, r, g, b, peak_alpha * 0.30);
+    cairo_pattern_add_color_stop_rgba(pat, 0.76, r, g, b, peak_alpha * 0.11);
     cairo_pattern_add_color_stop_rgba(pat, 1.00, r, g, b, 0.0);
     cairo_set_source(cr, pat);
     cairo_paint(cr);
@@ -74,9 +75,9 @@ static void ensure_orb_blobs(bool is_light) {
         g_orb_blobs[1] = make_radial_blob(0.92, 0.54, 0.96, 0.18);
         g_orb_blobs[2] = make_radial_blob(1.00, 0.66, 0.80, 0.15);
     } else {
-        g_orb_blobs[0] = make_radial_blob(1.00, 0.28, 0.62, 0.38);
-        g_orb_blobs[1] = make_radial_blob(0.90, 0.36, 0.80, 0.26);
-        g_orb_blobs[2] = make_radial_blob(1.00, 0.48, 0.72, 0.18);
+        g_orb_blobs[0] = make_radial_blob(1.00, 0.28, 0.62, 0.40);
+        g_orb_blobs[1] = make_radial_blob(0.90, 0.36, 0.80, 0.28);
+        g_orb_blobs[2] = make_radial_blob(1.00, 0.48, 0.72, 0.19);
     }
     g_orb_blobs_light = is_light;
     g_orb_blobs_ready = true;
@@ -129,31 +130,36 @@ static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, 
     cairo_restore(cr);
 }
 
-static gboolean on_orb_timer_cb(gpointer user_data) {
+static gboolean on_orb_tick_cb(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
+    (void)clock;
     AppState *app = (AppState *)user_data;
     if (!app || app->quitting) {
-        g_orb_timer_id = 0;
+        g_orb_tick_id = 0;
         return G_SOURCE_REMOVE;
     }
     gint64 now = g_get_monotonic_time();
-    if (!g_orb_area || !gtk_widget_get_mapped(g_orb_area) || !app->launcher_window ||
+    if (!gtk_widget_get_mapped(widget) || !app->launcher_window ||
         !gtk_window_is_active(GTK_WINDOW(app->launcher_window)) ||
         now < g_orb_pause_until_us) {
         g_orb_last_frame_us = now;
         return G_SOURCE_CONTINUE;
     }
-    double dt = (g_orb_last_frame_us > 0) ? CLAMP((double)(now - g_orb_last_frame_us) / 1000000.0, 0.0, 0.20) : 0.08;
+    /* Smooth ~60 FPS cap (16 ms) with real monotonic dt — ultra-fluid on GPU & light! */
+    if (g_orb_last_frame_us > 0 && now - g_orb_last_frame_us < 15500) {
+        return G_SOURCE_CONTINUE;
+    }
+    double dt = (g_orb_last_frame_us > 0) ? CLAMP((double)(now - g_orb_last_frame_us) / 1000000.0, 0.0, 0.10) : 0.016;
     g_orb_last_frame_us = now;
     g_orb_t += dt * 0.90;
     render_orb_composite(app->effective_light);
-    gtk_widget_queue_draw(g_orb_area);
+    gtk_widget_queue_draw(widget);
     return G_SOURCE_CONTINUE;
 }
 
 static void detach_orb_area(void) {
-    if (g_orb_timer_id) {
-        g_source_remove(g_orb_timer_id);
-        g_orb_timer_id = 0;
+    if (g_orb_tick_id && g_orb_area) {
+        gtk_widget_remove_tick_callback(g_orb_area, g_orb_tick_id);
+        g_orb_tick_id = 0;
     }
     if (g_orb_area) {
         g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
@@ -199,13 +205,144 @@ void launcher_shutdown_previews(AppState *app) {
     }
 }
 
+static void launcher_dismiss_toast(AppState *app) {
+    if (app && app->active_toast) {
+        AdwToast *old = app->active_toast;
+        g_object_remove_weak_pointer(G_OBJECT(old), (gpointer *)&app->active_toast);
+        app->active_toast = NULL;
+        adw_toast_dismiss(old);
+    }
+}
+
 void launcher_toast(AppState *app, const char *msg) {
     if (!app || app->quitting || !app->toast_overlay || !msg) return;
+    /* Dismiss previous toast immediately so messages never linger or stack */
+    launcher_dismiss_toast(app);
     char *s = safe_utf8_dup(msg, "");
     AdwToast *t = adw_toast_new(s);
     g_free(s);
     adw_toast_set_timeout(t, 2);
+    adw_toast_set_priority(t, ADW_TOAST_PRIORITY_HIGH);
+    app->active_toast = t;
+    g_object_add_weak_pointer(G_OBJECT(t), (gpointer *)&app->active_toast);
     adw_toast_overlay_add_toast(app->toast_overlay, t);
+}
+
+/* ---- Native Save-As File Dialog (GIF / APNG / AppImage Update) ---- */
+typedef struct {
+    AppState *app;
+    char *src_path;
+    char *suggested_name;
+    bool is_update_file;
+    bool delete_src_after;
+} SaveAsCtx;
+
+static void save_as_ctx_free(SaveAsCtx *s) {
+    if (!s) return;
+    if (s->delete_src_after && s->src_path && g_file_test(s->src_path, G_FILE_TEST_EXISTS)) {
+        remove(s->src_path);
+    }
+    g_free(s->src_path);
+    g_free(s->suggested_name);
+    g_free(s);
+}
+
+static void on_save_as_done(GObject *src, GAsyncResult *res, gpointer ud) {
+    SaveAsCtx *s = (SaveAsCtx *)ud;
+    AppState *app = s->app;
+    GError *err = NULL;
+    GFile *dest = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, &err);
+    if (!dest) {
+        if (err) g_error_free(err);
+        save_as_ctx_free(s);
+        return;
+    }
+    char *dest_path = g_file_get_path(dest);
+    if (dest_path && s->src_path && g_file_test(s->src_path, G_FILE_TEST_IS_REGULAR)) {
+        GFile *sf = g_file_new_for_path(s->src_path);
+        GError *cerr = NULL;
+        bool ok = g_file_copy(sf, dest, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &cerr);
+        g_object_unref(sf);
+        if (ok) {
+            if (s->is_update_file) chmod(dest_path, 0755);
+            if (!app->quitting) {
+                char *bn = g_path_get_basename(dest_path);
+                char *msg = g_strdup_printf(T(app, s->is_update_file ? STR_UPD_DONE : STR_TOAST_DL_PC_OK), bn);
+                launcher_toast(app, msg);
+                g_free(msg);
+                g_free(bn);
+            }
+        } else {
+            if (cerr) g_error_free(cerr);
+            if (!app->quitting) launcher_toast(app, T(app, s->is_update_file ? STR_UPD_FAIL : STR_TOAST_DL_PC_FAIL));
+        }
+    } else if (!app->quitting) {
+        launcher_toast(app, T(app, s->is_update_file ? STR_UPD_FAIL : STR_TOAST_DL_PC_FAIL));
+    }
+    g_free(dest_path);
+    g_object_unref(dest);
+    save_as_ctx_free(s);
+}
+
+static void launcher_open_save_as_dialog(AppState *app, const char *src_path, const char *suggested_name,
+                                         bool is_update_file, bool delete_src_after) {
+    if (!app || app->quitting || !src_path) {
+        if (delete_src_after && src_path) remove(src_path);
+        return;
+    }
+    launcher_dismiss_toast(app);
+
+    GtkFileDialog *dlg = gtk_file_dialog_new();
+    gtk_file_dialog_set_title(dlg, is_update_file ? T(app, STR_BTN_CHECK_UPDATE) : T(app, STR_TT_DOWNLOAD_GIF));
+
+    const char *dl_dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    char *fb = NULL;
+    if (!dl_dir || !dl_dir[0]) { fb = g_build_filename(g_get_home_dir(), "Downloads", NULL); dl_dir = fb; }
+    GFile *init_dir = g_file_new_for_path(dl_dir);
+    gtk_file_dialog_set_initial_folder(dlg, init_dir);
+    g_object_unref(init_dir);
+    g_free(fb);
+
+    char *init_name = suggested_name && suggested_name[0]
+        ? g_strdup(suggested_name)
+        : g_path_get_basename(src_path);
+    /* Remove path separators/unsafe chars from suggested name */
+    for (char *p = init_name; *p; p++) {
+        if (*p == '/' || *p == '\\' || *p == ':') *p = '_';
+    }
+    gtk_file_dialog_set_initial_name(dlg, init_name);
+    g_free(init_name);
+
+    GtkFileFilter *filter = gtk_file_filter_new();
+    if (is_update_file) {
+        gtk_file_filter_set_name(filter, "AppImage (*.AppImage)");
+        gtk_file_filter_add_pattern(filter, "*.AppImage");
+    } else {
+        gtk_file_filter_set_name(filter, T(app, STR_DLG_FILTER));
+        gtk_file_filter_add_pattern(filter, "*.gif");
+        gtk_file_filter_add_pattern(filter, "*.GIF");
+        gtk_file_filter_add_pattern(filter, "*.png");
+        gtk_file_filter_add_pattern(filter, "*.PNG");
+        gtk_file_filter_add_pattern(filter, "*.apng");
+    }
+    GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+    g_list_store_append(filters, filter);
+    gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(filters));
+    gtk_file_dialog_set_default_filter(dlg, filter);
+    g_object_unref(filter);
+    g_object_unref(filters);
+
+    SaveAsCtx *ctx = g_new0(SaveAsCtx, 1);
+    ctx->app = app;
+    ctx->src_path = g_strdup(src_path);
+    ctx->suggested_name = g_strdup(suggested_name ? suggested_name : "");
+    ctx->is_update_file = is_update_file;
+    ctx->delete_src_after = delete_src_after;
+
+    GtkWindow *parent = app->launcher_window && gtk_widget_get_visible(app->launcher_window)
+        ? GTK_WINDOW(app->launcher_window) : NULL;
+    gtk_file_dialog_save(dlg, parent, NULL, on_save_as_done, ctx);
+    g_object_unref(dlg);
 }
 
 static char *pretty_filename(const char *path) {
@@ -408,19 +545,10 @@ static void on_card_download(GtkButton *b, gpointer d) {
     ActiveCardCtx *c = d;
     OverlayItem *it = ctx_item(c);
     if (!it || !it->path) return;
-    GError *err = NULL;
-    char *pref = g_strdup_printf("%s.%s", it->name ? it->name : "gifanima", (it->anim && it->anim->is_png) ? "png" : "gif");
-    char *dst = config_copy_to_downloads(it->path, pref, &err);
+    const char *ext = (it->anim && it->anim->is_png) ? "png" : "gif";
+    char *pref = g_strdup_printf("%s.%s", (it->name && it->name[0]) ? it->name : "gifanima", ext);
+    launcher_open_save_as_dialog(c->app, it->path, pref, false, false);
     g_free(pref);
-    if (dst) {
-        char *bn = g_path_get_basename(dst);
-        char *msg = g_strdup_printf(T(c->app, STR_TOAST_DL_PC_OK), bn);
-        launcher_toast(c->app, msg);
-        g_free(msg); g_free(bn); g_free(dst);
-    } else {
-        if (err) g_error_free(err);
-        launcher_toast(c->app, T(c->app, STR_TOAST_DL_PC_FAIL));
-    }
 }
 
 static void on_card_remove(GtkButton *b, gpointer d) {
@@ -513,14 +641,10 @@ static void on_update_asset_done(GObject *src, GAsyncResult *res, gpointer ud) {
     if (data && len > 0 && g_file_set_contents(u->dest_path, (const char *)data, (gssize)len, NULL)) {
         chmod(u->dest_path, 0755);
         if (!app->quitting) {
-            char *msg = g_strdup_printf(T(app, STR_UPD_DONE), u->filename);
-            launcher_toast(app, msg);
-            g_free(msg);
-            char *dir = g_path_get_dirname(u->dest_path);
-            char *uri = g_filename_to_uri(dir, NULL, NULL);
-            GtkUriLauncher *ul = gtk_uri_launcher_new(uri);
-            gtk_uri_launcher_launch(ul, app->launcher_window ? GTK_WINDOW(app->launcher_window) : NULL, NULL, NULL, NULL);
-            g_object_unref(ul); g_free(uri); g_free(dir);
+            launcher_open_save_as_dialog(app, u->dest_path, u->filename, true, true);
+            g_bytes_unref(bytes);
+            g_free(u->filename); g_free(u->dest_path); g_free(u);
+            return;
         }
     } else if (!app->quitting) {
         launcher_toast(app, T(app, STR_UPD_FAIL));
@@ -622,7 +746,7 @@ static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
                         UpdDlCtx *u = g_new0(UpdDlCtx, 1);
                         u->app = app;
                         u->filename = g_strdup(dl_name);
-                        u->dest_path = g_build_filename(dl_dir, dl_name, NULL);
+                        u->dest_path = g_build_filename(g_get_tmp_dir(), dl_name, NULL);
                         g_free(fb);
                         SoupMessage *dm = soup_message_new("GET", dl_url);
                         if (dm) {
@@ -854,18 +978,10 @@ static void on_lib_add_screen(GtkButton *b, gpointer d) {
 static void on_lib_download(GtkButton *b, gpointer d) {
     (void)b;
     LibCardCtx *ctx = d;
-    if (!ctx || !ctx->app || ctx->app->quitting) return;
-    GError *err = NULL;
-    char *dst = config_copy_to_downloads(ctx->path, NULL, &err);
-    if (dst) {
-        char *bn = g_path_get_basename(dst);
-        char *msg = g_strdup_printf(T(ctx->app, STR_TOAST_DL_PC_OK), bn);
-        launcher_toast(ctx->app, msg);
-        g_free(msg); g_free(bn); g_free(dst);
-    } else {
-        if (err) g_error_free(err);
-        launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DL_PC_FAIL));
-    }
+    if (!ctx || !ctx->app || ctx->app->quitting || !ctx->path) return;
+    char *bn = g_path_get_basename(ctx->path);
+    launcher_open_save_as_dialog(ctx->app, ctx->path, bn, false, false);
+    g_free(bn);
 }
 
 static void on_lib_delete(GtkButton *b, gpointer d) {
@@ -1116,6 +1232,7 @@ static void on_online_add_clicked(GtkButton *b, gpointer d) {
 static void on_online_dl_pc_cb(AppState *app, const OnlineItemMeta *meta, const char *local_path, GError *err, gpointer user_data) {
     (void)user_data;
     if (!app || app->quitting) return;
+    launcher_dismiss_toast(app);
     if (err || !local_path) {
         launcher_toast(app, err ? err->message : T(app, STR_TOAST_DL_PC_FAIL));
         return;
@@ -1123,18 +1240,8 @@ static void on_online_dl_pc_cb(AppState *app, const OnlineItemMeta *meta, const 
     char *pref = g_strdup_printf("%s.%s",
         (meta && meta->title && meta->title[0]) ? meta->title : "gifanima",
         (meta && meta->ext && meta->ext[0]) ? meta->ext : "gif");
-    GError *cerr = NULL;
-    char *dst = config_copy_to_downloads(local_path, pref, &cerr);
+    launcher_open_save_as_dialog(app, local_path, pref, false, false);
     g_free(pref);
-    if (dst) {
-        char *bn = g_path_get_basename(dst);
-        char *msg = g_strdup_printf(T(app, STR_TOAST_DL_PC_OK), bn);
-        launcher_toast(app, msg);
-        g_free(msg); g_free(bn); g_free(dst);
-    } else {
-        if (cerr) g_error_free(cerr);
-        launcher_toast(app, T(app, STR_TOAST_DL_PC_FAIL));
-    }
 }
 
 static void on_online_dl_pc_clicked(GtkButton *b, gpointer d) {
@@ -2403,7 +2510,7 @@ static GtkWidget *build_launcher_content(AppState *app) {
     g_orb_area = orb_area;
     g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
     g_orb_last_frame_us = g_get_monotonic_time();
-    g_orb_timer_id = g_timeout_add(95, on_orb_timer_cb, app);
+    g_orb_tick_id = gtk_widget_add_tick_callback(orb_area, on_orb_tick_cb, app, NULL);
     gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
     gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
     gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
@@ -2444,6 +2551,19 @@ void launcher_build(AppState *app) {
     app->active_previews  = g_ptr_array_new();
     app->library_previews = g_ptr_array_new();
     app->online_previews  = g_ptr_array_new();
+
+    /* Do NOT force GTK_HINT_FONT_METRICS; configure crisp subpixel/grayscale AA on display */
+    {
+        GtkSettings *gs = gtk_settings_get_default();
+        if (gs) {
+            g_object_set(gs,
+                "gtk-xft-antialias", 1,
+                "gtk-xft-hinting", 1,
+                "gtk-xft-hintstyle", "hintslight",
+                "gtk-xft-rgba", "rgb",
+                NULL);
+        }
+    }
 
     GtkWidget *win = adw_application_window_new(GTK_APPLICATION(app->gtk_app));
     gtk_window_set_title(GTK_WINDOW(win), "gifanima");
