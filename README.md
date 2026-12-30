@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.9.0-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.0" />
+    <img src="https://img.shields.io/badge/v2.9.1-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.1" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,12 +58,11 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.9.0
+## Novidades da v2.9.1
 
-- **Auditoria e correções de estabilidade (Linux e Windows):** persistência atômica (`tmp` + `fsync`/`FlushFileBuffers` + `rename`/`MoveFileExW`), confirmação real `OK`/`ERR` no IPC do daemon, proteção contra remoção de arquivo em uso, bloqueio de downloads duplicados simultâneos, reset automático do modo substituir ao sair da aba Online e correção de prefixo no diretório da biblioteca.
-- **Animações refinadas nos GIFs (0% CPU extra em repouso):** entrada elástica com onda radial Sakura ao adicionar, saída suave (encolhimento, leve elevação, inclinação e fade) ao remover/limpar, espelhamento 3D suave (`sx: +1 → 0 → -1` com leve squash vertical) e transição cross-morph ao substituir.
-- **Mini painel redesenhado e animado (botão direito):** indicador pulsante de status, brilho interno sutil no topo, transições suaves de hover/ativo, halos animados nos sliders, **pílula deslizante animada** no seletor de velocidade (`0.5×`–`2×`), abertura com scale+fade+slide e fechamento suave com fade-out.
-- Mantidos todos os aprimoramentos da v2.8.2: renderizador GPU/Vulkan 60 FPS no Linux (~4% CPU), fontes nítidas, diálogo nativo *Salvar como*, 8 fontes online e ícone discreto de atualizações.
+- **Modo Área de trabalho / Sobrepor tudo instantâneo e estável:** alterna via `zwlr_layer_surface_v1.set_layer()` sem destruir/recriar a superfície no KWin 6, com throttle real de 16 ms (60 FPS) nas animações de spawn/despawn/flip (elimina o timeout no `RELOAD_SETTINGS` e o pico de CPU).
+- **Card de GIFs ativos simplificado (Linux e Windows):** barra abaixo do GIF reduzida para os **5 essenciais** — *Pausar*, *Travar*, *Sobrepor tudo / Área de trabalho* (ícones SVG dedicados), *Baixar* e *Remover*.
+- **Troca de idioma sem flicker (Linux):** `launcher_rebuild_ui()` reutiliza o mesmo `GtkOverlay` + `orb_area` animado e desliga temporariamente as transições do `AdwViewStack` durante a reconstrução.
 
 ## Como compilar
 

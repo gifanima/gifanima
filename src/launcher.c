@@ -552,9 +552,29 @@ static OverlayItem *ctx_item(ActiveCardCtx *ctx) {
 
 static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->paused = !it->paused; char *cmd = g_strdup_printf("PAUSE %s %d", it->id, it->paused ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->paused = !it->paused; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
 static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->locked = !it->locked; char *cmd = g_strdup_printf("LOCK %s %d", it->id, it->locked ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->locked = !it->locked; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
-static void on_card_vis(GtkButton *b, gpointer d)     { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->visible = !it->visible; char *cmd = g_strdup_printf("VISIBLE %s %d", it->id, it->visible ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->visible = !it->visible; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
-static void on_card_center(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; char *cmd = g_strdup_printf("CENTER %s", it->id); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); }
-static void on_card_replace(GtkButton *b, gpointer d) { (void)b; OverlayItem *it = ctx_item(d); if (it) launcher_open_file_chooser(it->app, it); }
+static void notify_daemon_settings(AppState *app);
+static void update_idle_row_sensitivity(AppState *app);
+
+static void on_card_ontop(GtkButton *b, gpointer d) {
+    (void)b;
+    ActiveCardCtx *c = d;
+    if (!c || !c->app) return;
+    AppState *app = c->app;
+    app->settings.always_on_top = !app->settings.always_on_top;
+    if (app->toast_overlay) {
+        GtkWidget *sw = g_object_get_data(G_OBJECT(app->toast_overlay), "sw-top");
+        if (sw) {
+            bool prev = app->rebuilding_ui;
+            app->rebuilding_ui = true;
+            adw_switch_row_set_active(ADW_SWITCH_ROW(sw), app->settings.always_on_top);
+            app->rebuilding_ui = prev;
+        }
+    }
+    update_idle_row_sensitivity(app);
+    notify_daemon_settings(app);
+    launcher_toast(app, T(app, app->settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM));
+    launcher_schedule_refresh_active(app);
+}
 static void on_card_download(GtkButton *b, gpointer d) {
     (void)b;
     ActiveCardCtx *c = d;
@@ -930,8 +950,8 @@ void launcher_refresh_active(AppState *app) {
         gtk_box_append(GTK_BOX(sz_row), slider);
         gtk_box_append(GTK_BOX(card), sz_row);
 
-        /* Action toolbar */
-        GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        /* Minimal essential action toolbar: Pause, Lock, Top/Desktop, Download, Remove */
+        GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         gtk_box_set_homogeneous(GTK_BOX(bar), TRUE);
 
         GtkWidget *bp = gtk_button_new_from_icon_name(it->paused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic");
@@ -946,23 +966,12 @@ void launcher_refresh_active(AppState *app) {
         g_signal_connect_data(bl, "clicked", G_CALLBACK(on_card_lock), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bl);
 
-        GtkWidget *brep = gtk_button_new_from_icon_name("document-open-symbolic");
-        gtk_widget_add_css_class(brep, "flat");
-        gtk_widget_set_tooltip_text(brep, T(app, STR_TT_REPLACE));
-        g_signal_connect_data(brep, "clicked", G_CALLBACK(on_card_replace), active_ctx_new(app, it->id), active_ctx_free, 0);
-        gtk_box_append(GTK_BOX(bar), brep);
-
-        GtkWidget *bvis = gtk_button_new_from_icon_name(it->visible ? "view-reveal-symbolic" : "view-conceal-symbolic");
-        gtk_widget_add_css_class(bvis, "flat");
-        gtk_widget_set_tooltip_text(bvis, T(app, it->visible ? STR_TT_HIDE : STR_TT_SHOW));
-        g_signal_connect_data(bvis, "clicked", G_CALLBACK(on_card_vis), active_ctx_new(app, it->id), active_ctx_free, 0);
-        gtk_box_append(GTK_BOX(bar), bvis);
-
-        GtkWidget *bcen = gtk_button_new_from_icon_name("view-restore-symbolic");
-        gtk_widget_add_css_class(bcen, "flat");
-        gtk_widget_set_tooltip_text(bcen, T(app, STR_TT_CENTER));
-        g_signal_connect_data(bcen, "clicked", G_CALLBACK(on_card_center), active_ctx_new(app, it->id), active_ctx_free, 0);
-        gtk_box_append(GTK_BOX(bar), bcen);
+        GtkWidget *btop = gtk_button_new_from_icon_name(app->settings.always_on_top ? "gifanima-layers-symbolic" : "gifanima-desktop-symbolic");
+        gtk_widget_add_css_class(btop, "flat");
+        if (app->settings.always_on_top) gtk_widget_add_css_class(btop, "accent");
+        gtk_widget_set_tooltip_text(btop, T(app, app->settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM));
+        g_signal_connect_data(btop, "clicked", G_CALLBACK(on_card_ontop), active_ctx_new(app, it->id), active_ctx_free, 0);
+        gtk_box_append(GTK_BOX(bar), btop);
 
         GtkWidget *bdl = gtk_button_new_from_icon_name("gifanima-download-symbolic");
         gtk_widget_add_css_class(bdl, "flat");
@@ -1643,6 +1652,7 @@ static void on_sw_ontop(GObject *obj, GParamSpec *p, gpointer d) {
     app->settings.always_on_top = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     update_idle_row_sensitivity(app);
     notify_daemon_settings(app);
+    launcher_schedule_refresh_active(app);
 }
 static void on_sw_idle(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
@@ -2153,6 +2163,7 @@ static GtkWidget *build_settings_page(AppState *app) {
     adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_top), T(app, STR_SET_ONTOP_SUB));
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_top), app->settings.always_on_top);
     g_signal_connect(sw_top, "notify::active", G_CALLBACK(on_sw_ontop), app);
+    if (app->toast_overlay) g_object_set_data(G_OBJECT(app->toast_overlay), "sw-top", sw_top);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_top);
 
     GtkWidget *sw_idle = adw_switch_row_new();
@@ -2551,29 +2562,25 @@ static GtkWidget *build_launcher_content(AppState *app) {
 
     gtk_box_append(GTK_BOX(root_hbox), right);
 
-    /* Wrap entire launcher content over the smooth pre-rendered radial pink background */
-    GtkWidget *bg_overlay = gtk_overlay_new();
-    GtkWidget *orb_area = gtk_drawing_area_new();
-    gtk_widget_set_hexpand(orb_area, TRUE);
-    gtk_widget_set_vexpand(orb_area, TRUE);
-    gtk_widget_set_can_target(orb_area, FALSE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(orb_area), draw_ambient_pink_orb, app, NULL);
-    detach_orb_area();
-    g_orb_area = orb_area;
-    g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
-    g_orb_last_frame_us = g_get_monotonic_time();
-    g_orb_tick_id = gtk_widget_add_tick_callback(orb_area, on_orb_tick_cb, app, NULL);
-    gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
-    gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
-    gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
+    return root_hbox;
+}
 
-    return bg_overlay;
+static gboolean reenable_stack_transitions_cb(gpointer d) {
+    AppState *app = (AppState *)d;
+    if (!app->quitting && app->view_stack) {
+        adw_view_stack_set_enable_transitions(app->view_stack, TRUE);
+    }
+    return G_SOURCE_REMOVE;
 }
 
 void launcher_rebuild_ui(AppState *app) {
     if (!app || !app->launcher_window || !app->toast_overlay || app->quitting) return;
     const char *cur_page = app->view_stack ? adw_view_stack_get_visible_child_name(app->view_stack) : "settings";
     char *keep_page = g_strdup(cur_page ? cur_page : "settings");
+
+    /* Reuse the existing GtkOverlay + animated orb_area so the pink backdrop NEVER flashes on language switch! */
+    GtkWidget *bg_overlay = g_object_get_data(G_OBJECT(app->toast_overlay), "bg-overlay");
+    GtkWidget *old_root   = g_object_get_data(G_OBJECT(app->toast_overlay), "root-hbox");
 
     app->rebuilding_ui = true;
     clear_online_item_refs(app);
@@ -2586,13 +2593,24 @@ void launcher_rebuild_ui(AppState *app) {
     app->online_pills_source = -1;
     app->library_loaded = false;
 
-    GtkWidget *content = build_launcher_content(app);
-    adw_toast_overlay_set_child(app->toast_overlay, content);
+    GtkWidget *new_root = build_launcher_content(app);
+    if (app->view_stack) adw_view_stack_set_enable_transitions(app->view_stack, FALSE);
     launcher_show_page(app, keep_page);
     launcher_refresh_active(app);
     if (g_strcmp0(keep_page, "online") == 0 && app->online_items && app->online_items->len > 0) {
         launcher_refresh_online_ui(app);
     }
+
+    if (bg_overlay) {
+        gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), new_root);
+        gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), new_root, TRUE);
+        if (old_root) gtk_overlay_remove_overlay(GTK_OVERLAY(bg_overlay), old_root);
+        g_object_set_data(G_OBJECT(app->toast_overlay), "root-hbox", new_root);
+    } else {
+        adw_toast_overlay_set_child(app->toast_overlay, new_root);
+    }
+
+    g_idle_add(reenable_stack_transitions_cb, app);
     app->rebuilding_ui = false;
     g_free(keep_page);
 }
@@ -2629,7 +2647,23 @@ void launcher_build(AppState *app) {
 
     app->toast_overlay = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
     app->rebuilding_ui = true;
-    GtkWidget *bg_overlay = build_launcher_content(app);
+    GtkWidget *root_hbox = build_launcher_content(app);
+    GtkWidget *bg_overlay = gtk_overlay_new();
+    GtkWidget *orb_area = gtk_drawing_area_new();
+    gtk_widget_set_hexpand(orb_area, TRUE);
+    gtk_widget_set_vexpand(orb_area, TRUE);
+    gtk_widget_set_can_target(orb_area, FALSE);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(orb_area), draw_ambient_pink_orb, app, NULL);
+    detach_orb_area();
+    g_orb_area = orb_area;
+    g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
+    g_orb_last_frame_us = g_get_monotonic_time();
+    g_orb_tick_id = gtk_widget_add_tick_callback(orb_area, on_orb_tick_cb, app, NULL);
+    gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
+    gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);
+    g_object_set_data(G_OBJECT(app->toast_overlay), "bg-overlay", bg_overlay);
+    g_object_set_data(G_OBJECT(app->toast_overlay), "root-hbox", root_hbox);
     adw_toast_overlay_set_child(app->toast_overlay, bg_overlay);
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(win), GTK_WIDGET(app->toast_overlay));
     app->rebuilding_ui = false;

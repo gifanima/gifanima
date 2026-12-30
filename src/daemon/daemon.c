@@ -151,6 +151,7 @@ typedef struct {
     /* Refined visual animations */
     OverlayAnimMode anim_mode;
     uint64_t anim_start_ms;
+    uint64_t last_anim_draw_ms;
     bool anim_pending_start; /* start spawn timer on first wl configure */
     bool removing;
     double despawn_tilt_dir;
@@ -170,6 +171,7 @@ typedef struct {
     bool need_redraw;
     bool mapped;
     bool configured;
+    uint32_t current_layer;
 
     struct wl_surface *surface;
     struct zwlr_layer_surface_v1 *layer_surface;
@@ -1486,9 +1488,12 @@ static void overlay_create_wl(Overlay *ov) {
 
     clamp_overlay_to_screen(ov);
     ov->surface = wl_compositor_create_surface(d->compositor);
+    /* Desktop mode on KDE Plasma / KWin: LAYER_BOTTOM sits in BelowLayer (above wallpaper, below normal windows).
+     * Never use LAYER_BACKGROUND, which gets buried behind plasmashell desktop containment. */
     uint32_t layer = d->settings.always_on_top
         ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
         : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+    ov->current_layer = layer;
     ov->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
         d->layer_shell, ov->surface, d->output, layer, "gifanima-overlay");
     zwlr_layer_surface_v1_set_anchor(ov->layer_surface,
@@ -2630,13 +2635,27 @@ static void on_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int3
 }
 static void overlay_repair_all(Daemon *d, bool force_restack) {
     if (!d || d->all_hidden) return;
+    uint32_t want_layer = d->settings.always_on_top
+        ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
+        : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
     for (int i = 0; i < d->overlay_count; i++) {
         Overlay *ov = d->overlays[i];
         if (!ov || ov->removing || !ov->visible) continue;
         clamp_overlay_to_screen(ov);
-        if (force_restack || !ov->surface || !ov->layer_surface) {
+        if (!ov->surface || !ov->layer_surface) {
             overlay_destroy_wl(ov);
             overlay_create_wl(ov);
+        } else if (force_restack) {
+            if (ov->current_layer != want_layer &&
+                zwlr_layer_surface_v1_get_version(ov->layer_surface) >= ZWLR_LAYER_SURFACE_V1_SET_LAYER_SINCE_VERSION) {
+                zwlr_layer_surface_v1_set_layer(ov->layer_surface, want_layer);
+                ov->current_layer = want_layer;
+                ov->need_redraw = true;
+                overlay_commit(ov);
+            } else {
+                overlay_destroy_wl(ov);
+                overlay_create_wl(ov);
+            }
         } else if (!ov->configured && now_ms() - ov->configured_wait_ms > 3000) {
             overlay_destroy_wl(ov);
             overlay_create_wl(ov);
@@ -3211,9 +3230,14 @@ int main(int argc, char **argv) {
                     overlay_finalize_remove(&d, ov);
                     continue;
                 }
-                ov->need_redraw = true;
-                overlay_commit(ov);
-                if (16 < timeout_ms) timeout_ms = 16;
+                if (tnow - ov->last_anim_draw_ms >= 16) {
+                    ov->last_anim_draw_ms = tnow;
+                    ov->need_redraw = true;
+                    overlay_commit(ov);
+                }
+                int rem = 16 - (int)(tnow - ov->last_anim_draw_ms);
+                if (rem < 4) rem = 4;
+                if (rem < timeout_ms) timeout_ms = rem;
                 continue;
             }
 
@@ -3234,9 +3258,14 @@ int main(int argc, char **argv) {
             }
 
             if (anim_active && !ov->anim_pending_start) {
-                ov->need_redraw = true;
-                overlay_commit(ov);
-                if (16 < timeout_ms) timeout_ms = 16;
+                if (frame_due || tnow - ov->last_anim_draw_ms >= 16) {
+                    ov->last_anim_draw_ms = tnow;
+                    ov->need_redraw = true;
+                    overlay_commit(ov);
+                }
+                int rem = 16 - (int)(tnow - ov->last_anim_draw_ms);
+                if (rem < 4) rem = 4;
+                if (rem < timeout_ms) timeout_ms = rem;
             } else if (frame_due) {
                 ov->need_redraw = true;
                 overlay_commit(ov);

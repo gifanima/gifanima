@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.9.0";
-static const wchar_t *APP_VERSION_W = L"2.9.0";
+static const char *APP_VERSION_STR = "2.9.1";
+static const wchar_t *APP_VERSION_W = L"2.9.1";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -3406,7 +3406,7 @@ enum HitKind {
     HK_HOME_UPD,
     HK_QUIT,
     HK_ALL_PAUSE, HK_ALL_HIDE, HK_ALL_CENTER, HK_ALL_CLEAR,
-    HK_ACT_SLIDER, HK_ACT_PAUSE, HK_ACT_LOCK, HK_ACT_REP, HK_ACT_CENTER, HK_ACT_DL, HK_ACT_DEL,
+    HK_ACT_SLIDER, HK_ACT_PAUSE, HK_ACT_LOCK, HK_ACT_ONTOP, HK_ACT_REP, HK_ACT_CENTER, HK_ACT_DL, HK_ACT_DEL,
     HK_LIB_ADD, HK_LIB_DL, HK_LIB_DEL, HK_LIB_OPEN_DIR,
     HK_ONL_CAT, HK_ONL_ADD, HK_ONL_SAVE, HK_ONL_DL, HK_ONL_MORE, HK_ONL_REFRESH,
     HK_SET_LANG, HK_SET_THEME, HK_SET_TRAY, HK_SET_MIN, HK_SET_TOP, HK_SET_IDLE, HK_SET_LOCKNEW, HK_SET_SCROLL, HK_SET_RESTORE, HK_SET_AUTO, HK_SET_AUTO_UPD,
@@ -3563,6 +3563,22 @@ static void draw_ui_icon(HDC hdc, int kind, REAL cx, REAL cy, REAL sz, COLORREF 
             PointF a2[3] = { {cx - s * 0.56f, cy + s * 0.62f}, {cx - s * 0.72f, cy + s * 0.14f}, {cx - s * 0.28f, cy + s * 0.26f} };
             g.DrawLines(&pen, a1, 3);
             g.DrawLines(&pen, a2, 3);
+            break;
+        }
+        case HK_ACT_ONTOP: {
+            if (G.settings.always_on_top) {
+                PointF diamond[4] = {
+                    {cx, cy - s * 0.72f}, {cx + s * 0.78f, cy - s * 0.24f},
+                    {cx, cy + s * 0.24f}, {cx - s * 0.78f, cy - s * 0.24f}
+                };
+                g.DrawPolygon(&pen, diamond, 4);
+                g.DrawLine(&pen, cx - s * 0.76f, cy + s * 0.22f, cx, cy + s * 0.66f);
+                g.DrawLine(&pen, cx, cy + s * 0.66f, cx + s * 0.76f, cy + s * 0.22f);
+            } else {
+                g.DrawRectangle(&pen, cx - s * 0.72f, cy - s * 0.62f, sz * 0.72f, sz * 0.50f);
+                g.DrawLine(&pen, cx, cy + s * 0.38f, cx, cy + s * 0.66f);
+                g.DrawLine(&pen, cx - s * 0.38f, cy + s * 0.68f, cx + s * 0.38f, cy + s * 0.68f);
+            }
             break;
         }
         case HK_ACT_DL:
@@ -3795,7 +3811,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.1").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -3983,18 +3999,23 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 }
                 G.hits.push_back({slrc, HK_ACT_SLIDER, (int)i, ""});
 
-                int abw = (card_w - 24 - 20) / 6;
+                // Minimal essential toolbar: Pause, Lock, Top/Desktop, Download, Remove
+                int abw = (card_w - 24 - 16) / 5;
                 int aby = y + 224;
                 draw_btn(hdc, {x + 12 + 0 * (abw + 4), aby, x + 12 + 0 * (abw + 4) + abw, aby + 28}, TW(ov->paused ? STR_ACT_PLAY : STR_ACT_PAUSE), false, HK_ACT_PAUSE, (int)i);
                 draw_btn(hdc, {x + 12 + 1 * (abw + 4), aby, x + 12 + 1 * (abw + 4) + abw, aby + 28}, TW(ov->locked ? STR_ACT_UNLOCK : STR_ACT_LOCK), false, HK_ACT_LOCK, (int)i);
-                draw_btn(hdc, {x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28}, TW(STR_ACT_REPLACE), false, HK_ACT_REP, (int)i);
-                draw_btn(hdc, {x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28}, TW(STR_ACT_CENTER), false, HK_ACT_CENTER, (int)i);
                 {
-                    RECT dlrc{x + 12 + 4 * (abw + 4), aby, x + 12 + 4 * (abw + 4) + abw, aby + 28};
+                    RECT trc{x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28};
+                    draw_btn(hdc, trc, L"", false, HK_ACT_ONTOP, (int)i);
+                    COLORREF tc = G.settings.always_on_top ? CLR_PINK : CLR_TEXT;
+                    draw_ui_icon(hdc, HK_ACT_ONTOP, (REAL)(trc.left + trc.right) * 0.5f, (REAL)(trc.top + trc.bottom) * 0.5f, 13.0f, tc);
+                }
+                {
+                    RECT dlrc{x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28};
                     draw_btn(hdc, dlrc, L"", false, HK_ACT_DL, (int)i);
                     draw_ui_icon(hdc, HK_ACT_DL, (REAL)(dlrc.left + dlrc.right) * 0.5f, (REAL)(dlrc.top + dlrc.bottom) * 0.5f, 13.0f, CLR_TEXT);
                 }
-                draw_btn(hdc, {x + 12 + 5 * (abw + 4), aby, x + 12 + 5 * (abw + 4) + abw, aby + 28}, L"X", false, HK_ACT_DEL, (int)i);
+                draw_btn(hdc, {x + 12 + 4 * (abw + 4), aby, x + 12 + 4 * (abw + 4) + abw, aby + 28}, L"X", false, HK_ACT_DEL, (int)i);
             }
             int rows = ((int)G.overlays.size() + cols - 1) / cols;
             G.content_h = top + rows * (card_h + 14) + 20;
@@ -4213,7 +4234,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.9.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.9.1 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -4463,6 +4484,15 @@ static void handle_hit_click(const App::Hit &h) {
                 schedule_save();
                 refresh_cardview();
             }
+            break;
+        case HK_ACT_ONTOP:
+            G.settings.always_on_top = !G.settings.always_on_top;
+            G.desktop_is_fg = is_desktop_window(GetForegroundWindow());
+            update_idle_state_win(GetForegroundWindow());
+            apply_all_overlay_layers();
+            save_config();
+            show_toast(TW(G.settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM));
+            refresh_cardview();
             break;
         case HK_ACT_REP:
             if (h.index < (int)G.overlays.size()) open_local_gif_dialog(G.overlays[h.index]->id);
