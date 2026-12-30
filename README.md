@@ -1,85 +1,210 @@
-# gifanima v2.8.0
+<div align="center">
 
-Aplicativo nativo ultra-leve para **Windows** e **Linux** que mantém múltiplos GIFs animados transparentes e desktop pets direto na sua tela — acima de todas as janelas ou apenas na área de trabalho.
+<img src="assets/icons/hicolor/256x256/apps/gifanima.png" alt="gifanima logo" width="128" height="128" />
 
-Site oficial: https://gifanima.github.io/
+# gifanima
 
-## Novidades da v2.8.0
-- **Correção crítica no Linux (aba Online):** resolvido crash (`SIGABRT` em `libgiognomeproxy.so`) ao abrir a galeria online no AppImage quando `XDG_DATA_DIRS` estava vazio (`AppRun` corrigido + proteção preventiva em `src/main.c` e `src/online.c`).
-- **Fundo rosa animado ultra-suave:** reimplementado com 3 sprites radiais pré-renderizados (`256×256`, zero `exp()` por frame) e delta-time real em ~33 FPS (pausado quando sem foco/oculto).
-- **Logo em alta resolução:** sidebar passa a usar PNG `256×256` nítido (Linux HiDPI `52×52` e Windows GDI+ `InterpolationModeHighQualityBicubic`) e Sobre usa `512×512`.
-- **Botão de atualizações discreto no canto superior direito:** ícone minimalista sempre acessível com popover/menu de versão, verificação manual e toggle de **Atualização automática** (sincronizado com Configurações).
-- **Toolbar Online otimizada + 8 fontes públicas:** barra unificada (Busca + Fonte + Atualizar), categorias em barra horizontal rolável, correção do limite de 2 tags do Danbooru e adição de **PurrBot**, **nekos.life** e novos presets chibi transparentes.
-- **Rodapé corrigido:** texto "Encerrar app" com folga inferior sem corte no modo janela.
-- **Auditoria e 0 warnings:** variáveis `volatile` em `setjmp` (libpng), checagem segura de tipos JSON, envio do valor final do slider no release e remoção de código morto no Windows.
+**GIFs animados transparentes e *desktop pets* flutuando na sua tela — leve, nativo e open source.**
 
-## Novidades da v2.7.0
-- **Material Design 3 (Sakura Pink) em ambas as plataformas:** interface unificada (Linux GTK4/libadwaita e Windows GDI+ anti-aliased com superfícies translúcidas, cantos arredondados suaves, sombras sutis, botões em pílula com gradiente e escala DPI `PerMonitorV2`).
-- **Tema Claro / Sistema / Escuro corrigido** em ambas as builds (incluindo fundo animado Sakura Blossom no modo claro e mini painel de botão direito adaptado ao tema).
-- **Animações aprimoradas:** transições suaves entre abas, animação de entrada no mini painel de botão direito e switches Material 3 animados (0% CPU quando ocioso).
-- **Correções Linux (Bandeja, Autostart e Ryoku Shell):**
-  - Reconexão automática do ícone na bandeja D-Bus (`NameOwnerChanged` + retry periódico para `StatusNotifierWatcher`).
-  - Correção do autostart para apontar ao daemon `gifanima` em vez de `gifanima-launcher`.
-  - Listener de eventos `socket2.sock` no Hyprland para reempilhar overlays em modo Desktop após abrir/fechar edição da área de trabalho (`Super+Shift+D`) ou widgets.
-- **Modo Ocioso:** pausa automaticamente os GIFs quando há uma janela focada ou maximizada (automaticamente desabilitado quando a sobreposição em todas as janelas está ativa).
-- **Atualizações diretas do GitHub:** botão discreto para procurar e baixar a versão mais recente das Releases.
-- **Download de GIF para o computador:** botão discreto em Na Tela, Biblioteca e Online para salvar direto na pasta Downloads.
+Acima de todas as janelas ou apenas na área de trabalho, para **Linux (Wayland)** e **Windows (x64)**.
 
-## Novidades da v2.6.0
-- **10 idiomas integrados** (Português BR, English, Español, Français, Deutsch, Italiano, Русский, 日本語, 中文 简体, 한국어) com troca em tempo real nas Configurações (launcher, menu de contexto e bandeja).
-- **Botão direto para o GitHub** na barra lateral e na tela Sobre (Windows e Linux).
-- **Tipografia e ícones renovados:** fontes OFL embutidas (`Bricolage Grotesque` + `Plus Jakarta Sans`) e novos ícones vetoriais personalizados.
-- **Mais estabilidade e menor consumo:** buffer do orbe reduzido (64×40), reutilização de `HDC` de scratch e sessão `WinHTTP` no Windows, parser JSON resistente a chaves `}`, throttle de IPC em sliders, fix de `WM_CAPTURECHANGED`, fix de drag relativo no Wayland sem Hyprland, fix de retry infinito de miniaturas com falha, sanitização de campos IPC e proteção contra `NULL` em requisições HTTP.
+<p>
+  <a href="https://github.com/gifanima/gifanima/releases/latest">
+    <img src="https://img.shields.io/badge/release-v2.8.0-ff6ea8?style=for-the-badge&labelColor=181a24" alt="Versão v2.8.0" />
+  </a>
+  <a href="https://gifanima.github.io/">
+    <img src="https://img.shields.io/badge/site-gifanima.github.io-e85d9f?style=for-the-badge&labelColor=181a24" alt="Site Oficial" />
+  </a>
+  <img src="https://img.shields.io/badge/Linux-Wayland%20%2B%20AppImage-5b9bd5?style=for-the-badge&logo=linux&logoColor=white&labelColor=181a24" alt="Linux AppImage" />
+  <img src="https://img.shields.io/badge/Windows-Win32%20%2B%20GDI%2B-00a4ef?style=for-the-badge&logo=windows&logoColor=white&labelColor=181a24" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/idiomas-10-ff8cc2?style=for-the-badge&labelColor=181a24" alt="10 idiomas" />
+  <img src="https://img.shields.io/badge/fontes%20online-8-c084fc?style=for-the-badge&labelColor=181a24" alt="8 fontes online" />
+</p>
 
-## Arquitetura
+<p>
+  <a href="https://github.com/gifanima/gifanima/releases/latest"><strong>⬇ Baixar última versão</strong></a>
+  &nbsp;•&nbsp;
+  <a href="https://gifanima.github.io/"><strong>🌐 Site Oficial</strong></a>
+  &nbsp;•&nbsp;
+  <a href="#-capturas-de-tela"><strong>🖼️ Capturas</strong></a>
+  &nbsp;•&nbsp;
+  <a href="#-recursos"><strong>✨ Recursos</strong></a>
+  &nbsp;•&nbsp;
+  <a href="#-fontes-online"><strong>🔎 Fontes Online</strong></a>
+  &nbsp;•&nbsp;
+  <a href="#-como-compilar"><strong>🛠️ Compilar</strong></a>
+</p>
 
-### Linux (Pure-Wayland + GTK4 sob demanda)
-- `src/daemon/` (`gifanima`): daemon residente em C puro com auto-recuperação de superfícies (`closed`/hotplug/healthcheck), modo Overlay/Desktop e bandeja D-Bus.
-- Fundo escuro com brilho rosa desfocado animado (orb radial dinâmico) atrás do launcher em ambas as plataformas (Linux GTK4/Cairo e Windows Win32/GDI).
-  - Decodificador em streaming (`stream_anim.c`): mantém apenas 1 canvas ativo (~12 MB RSS).
-  - Suporta alternar entre modo **Overlay** (`LAYER_OVERLAY`) e **Área de trabalho** (`LAYER_BOTTOM` com restack automático após boot para ficar acima de widgets de desktop).
-  - Autostart duplo: `~/.config/autostart/gifanima.desktop` + `~/.config/systemd/user/gifanima.service`.
-  - Instalação automática de ícones e `io.github.gifanima.desktop` para dock/taskbar Wayland.
-- **`src/` (`gifanima-launcher`)**: interface GTK4 + libadwaita sob demanda (`GSK_RENDERER=cairo`) que encerra completamente ao fechar quando a bandeja está ativa.
+</div>
 
-### Windows (`windows/gifanima_win.cpp`)
-- Executável único portátil (`Win32 + GDI + GDI+ decode + WinHTTP`, zero DLLs externas).
-- Thumbnails compactas pré-rasterizadas (`ThumbStrip`), worker pool limitado (3 threads), back-buffer persistente e invalidação parcial de miniaturas.
-- `SetWinEventHook` (0% CPU) para suportar **`Win + D`**, modo **Sobrepor tudo** (`HWND_TOPMOST`) e modo **Apenas área de trabalho** (`HWND_BOTTOM`).
-- Mini painel customizado dark no botão direito (barra degradê rosa→teal, sliders de tamanho e opacidade, velocidade, espelhar, centralizar, substituir e remover).
-- Autostart sincronizado diretamente com `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\gifanima`.
+---
 
-## 8 Fontes Online Integradas
-- **Safebooru** (24 categorias com foco em chibi/anime transparente + busca livre com autocomplete)
-- **Danbooru (SFW)** (13 categorias + busca livre dentro do limite de tags da API)
-- **nekos.best**
-- **Chibi Showcase (LofiBot)**
-- **OtakuGIFs**
-- **Kawaii.red**
-- **PurrBot**
-- **nekos.life**
+## 🖼️ Capturas de Tela
 
-## Estrutura do Projeto
+<div align="center">
 
-- `src/` — launcher GTK4/libadwaita (Linux)
-- `src/daemon/` — daemon Wayland puro, decoder em streaming e bandeja D-Bus (Linux)
-- `protocols/` e `build/proto/` — XMLs e código gerado de `xdg-shell` e `wlr-layer-shell-unstable-v1`
-- `assets/` — ícone principal, tamanhos `hicolor` (32–512px), `mascot.gif`, `style.css` e `gifanima.desktop`
-- `packaging/build-appimage.sh` — empacotador AppImage (Linux)
-- `windows/` — código-fonte completo (`gifanima_win.cpp`), ícone `.ico`, manifesto, recursos `.rc`, mascote e script de build cruzado (`build-windows.sh`)
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/home-dark.png" alt="gifanima v2.8.0 — Tema Escuro (Material Design 3)" />
+      <br />
+      <sub><strong>Tema Escuro (Obsidian Sakura)</strong> — Interface Material Design 3 com ícone discreto de atualizações no canto superior direito</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/home-light.png" alt="gifanima v2.8.0 — Tema Claro (Sakura Blossom)" />
+      <br />
+      <sub><strong>Tema Claro (Sakura Blossom)</strong> — Suporte real a Escuro, Seguir sistema e Claro em ambas as plataformas</sub>
+    </td>
+  </tr>
+</table>
 
-## Como Compilar
+<p>
+  <img src="docs/screenshots/online-dark.png" alt="gifanima v2.8.0 — Repositório Online com GIFs chibi transparentes" width="92%" />
+  <br />
+  <sub><strong>Repositório Online</strong> — Barra compacta (Busca + Fonte + Atualizar), categorias em barra horizontal rolável e 8 fontes públicas SFW</sub>
+</p>
 
-### Linux
-Dependências: `gcc`, `make`, `wayland-client`, `wayland-cursor`, `cairo`, `pangocairo`, `libsystemd`, `libpng`, `zlib`, `giflib`, `gtk4`, `libadwaita-1`, `gtk4-layer-shell-0`, `libsoup-3.0`, `json-glib-1.0`.
+<p>
+  <img src="assets/mascot.gif" alt="Mascote chibi animado transparente do gifanima" width="96" />
+  <br />
+  <sub><em>Exemplo de animação chibi com fundo transparente suportada diretamente no desktop</em></sub>
+</p>
 
-```bash
-make
-make appimage
+</div>
+
+---
+
+## ✨ Recursos
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+
+### 🎨 Visual Material Design 3
+- **Sakura Pink Dark & Light** idênticos no Linux (GTK4/libadwaita) e no Windows (GDI+ anti-aliased + DPI `PerMonitorV2`).
+- **Fundo animado ultra-suave:** 3 sprites radiais pré-renderizados (`256×256`) em ~33 FPS com pausa automática quando sem foco.
+- **Tipografia & ícones próprios:** `Bricolage Grotesque` + `Plus Jakarta Sans` embutidas e logo `256×256` / `512×512` em alta nitidez.
+
+    </td>
+    <td width="50%" valign="top">
+
+### ⚡ Leve e Inteligente
+- **Linux em dois processos:** daemon residentes em C puro (`gifanima`) com decodificação em *streaming* e launcher GTK4 sob demanda que libera 100% da RAM ao fechar.
+- **Windows portátil:** executável único (~1,57 MB, zero DLLs externas) com worker pool limitado.
+- **Modo Ocioso:** pausa os GIFs automaticamente quando há uma janela focada ou maximizada (desabilitado enquanto a sobreposição total está ativa).
+
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+
+### 🪟 Controle Total na Tela
+- Modo **Sobrepor tudo** (`LAYER_OVERLAY` / `HWND_TOPMOST`) ou **Apenas área de trabalho** (`LAYER_BOTTOM` / `HWND_BOTTOM`).
+- Compatível com **`Win + D`** no Windows e com edição da área de trabalho / widgets no Hyprland (`Super+Shift+D`, via `socket2.sock`).
+- **Mini painel no botão direito:** tocar/pausar, travar, topo/fundo, espelhar, tamanho, opacidade, velocidade, centralizar, substituir e remover.
+
+    </td>
+    <td width="50%" valign="top">
+
+### 🌍 Pronto para o Dia a Dia
+- **10 idiomas com troca em tempo real:** Português (BR), English, Español, Français, Deutsch, Italiano, Русский, 日本語, 中文 (简体) e 한국어.
+- **Atualizações diretas do GitHub:** ícone discreto no canto superior direito com versão atual, busca manual e opção de **Atualização automática**.
+- **Download local:** salve qualquer GIF direto na pasta **Downloads** pela aba Na Tela, Biblioteca ou Online.
+- **Bandeja do sistema e autostart** confiáveis no Linux (`StatusNotifierItem` D-Bus + XDG/systemd) e no Windows (`HKCU\...\Run`).
+
+    </td>
+  </tr>
+</table>
+
+---
+
+## 🔎 Fontes Online
+
+Explore **8 fontes públicas (SFW)** com foco em GIFs e APNGs animados **chibi transparentes** e de anime:
+
+| Fonte | Destaque | Busca Livre |
+| :--- | :--- | :---: |
+| **Safebooru** | 24 categorias com foco em *chibi/anime transparente* (Miku, Neko, Frieren, Bocchi, Vtuber, Pixel Chibi…) | ✅ + Autocomplete |
+| **Danbooru (SFW)** | 13 categorias animadas filtradas para classificação *general/sensitive* | ✅ (limite 2 tags) |
+| **Chibi Showcase (LofiBot)** | Coleção curada de chibis *rounded* e *pixel art* transparentes | — |
+| **nekos.best** | Reações, dança, expressões e humor em alta qualidade | — |
+| **OtakuGIFs** | Reações rápidas de comédia, ação e celebração | — |
+| **Kawaii.red** | GIFs fofos e expressões de anime | — |
+| **PurrBot** | Animações SFW fofas (`dance`, `hug`, `pat`, `blush`, `comfy`…) | — |
+| **nekos.life** | Clássicos de reações animadas em GIF | — |
+
+---
+
+## 📦 Download & Instalação
+
+| Plataforma | Arquivo | Tamanho | Observação |
+| :--- | :--- | :---: | :--- |
+| **Linux (x86_64)** | [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) | **1,58 MB** | Portátil (`chmod +x` e executar) |
+| **Windows (x64)** | [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) | **1,57 MB** | Portátil, executável único (zero instalação) |
+
+> **Dica (Linux):** ao ativar *Iniciar com o Linux*, o gifanima cria automaticamente o atalho XDG (`~/.config/autostart/gifanima.desktop`) e a unidade `systemd --user` (`gifanima.service`) para funcionar tanto em GNOME/KDE quanto em Hyprland/Sway/Niri.
+
+---
+
+## 📜 Novidades da v2.8.0
+
+- **Crash da aba Online no Linux (AppImage) corrigido:** resolvido `SIGABRT` em `libgiognomeproxy.so` quando `XDG_DATA_DIRS` estava vazio (`AppRun` + proteção preventiva em `src/main.c` e `src/online.c`).
+- **Fundo rosa animado ultra-suave:** 3 sprites radiais pré-renderizados (`256×256`) com delta-time real em ~33 FPS.
+- **Logo em alta resolução:** `256×256` nítida na sidebar (`52×52`) e `512×512` em Sobre.
+- **Botão discreto de atualizações no canto superior direito:** apenas o símbolo de update com popover/menu e opção de **Atualização automática**.
+- **Toolbar Online otimizada + 8 fontes:** busca + fonte + atualizar em uma linha, categorias em barra horizontal rolável, correção do HTTP 422 no Danbooru e adição de **PurrBot** e **nekos.life**.
+- **Rodapé corrigido:** texto *Encerrar app* sem corte no modo janela.
+- **Auditoria completa e 0 warnings** no build Linux e no cross-compile Windows (`llvm-mingw`), com `174/174` strings alinhadas nos 10 idiomas.
+
+<details>
+<summary><strong>Ver novidades anteriores (v2.7.0 / v2.6.0)</strong></summary>
+
+- **v2.7.0:** Material Design 3 Sakura Pink (Escuro & Claro), correção da bandeja D-Bus e autostart no Linux, restack via `socket2.sock` no Hyprland (`Super+Shift+D`), Modo Ocioso, atualizador do GitHub e download direto para Downloads.
+- **v2.6.0:** 10 idiomas integrados, botão direto para o GitHub, fontes `Bricolage Grotesque` + `Plus Jakarta Sans` e ícones vetoriais personalizados.
+
+</details>
+
+---
+
+## 🛠️ Arquitetura & Como Compilar
+
+```text
+gifanima/
+├── src/                  # Launcher GTK4 / libadwaita (Linux)
+│   └── daemon/           # Daemon Wayland puro, stream_anim.c e bandeja D-Bus
+├── windows/              # App nativo Win32 + GDI+ + WinHTTP (gifanima_win.cpp)
+├── assets/               # Logo (32–512px), ícones SVG, fontes OFL, mascot.gif, style.css
+├── docs/screenshots/     # Capturas usadas nesta página
+├── packaging/            # Script de empacotamento AppImage
+└── protocols/            # XMLs xdg-shell e wlr-layer-shell-unstable-v1
 ```
 
-### Windows (cross-compile no Linux via llvm-mingw)
+<details>
+<summary><strong>Instruções de compilação (Linux, AppImage e Windows)</strong></summary>
+
+#### Linux
+Dependências: `gcc`, `make`, `wayland-client`, `wayland-cursor`, `cairo`, `pangocairo`, `libsystemd`, `libpng`, `zlib`, `giflib`, `gtk4`, `libadwaita-1`, `gtk4-layer-shell-0` *(opcional)*, `libsoup-3.0`, `json-glib-1.0`.
+
 ```bash
-bash windows/build-windows.sh
+make -j$(nproc)
+APPIMAGETOOL=/caminho/para/appimagetool-x86_64.AppImage bash packaging/build-appimage.sh
 ```
-Gera `gifanima.exe` estático (sem DLLs externas).
+
+#### Windows (cross-compile no Linux via `llvm-mingw`)
+```bash
+LLVM_MINGW=/caminho/para/llvm-mingw/bin bash windows/build-windows.sh
+```
+
+</details>
+
+---
+
+<div align="center">
+
+Feito com carinho para deixar sua área de trabalho mais viva 🌸
+<br />
+<a href="https://gifanima.github.io/">Site Oficial</a> •
+<a href="https://github.com/gifanima/gifanima/releases">Releases</a> •
+<a href="https://github.com/gifanima/gifanima/issues">Reportar bug / Sugerir recurso</a>
+
+</div>
