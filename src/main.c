@@ -63,12 +63,13 @@ static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer u
         buf[n] = '\0';
         const char *cp = strstr(buf, "CHANGED");
         if (cp) {
-            int idle = 0;
-            if (sscanf(cp, "CHANGED %d", &idle) == 1) {
-                app->idle_paused = (idle != 0);
-            }
+            int a = 0, b = 0;
+            int got = sscanf(cp, "CHANGED %d %d", &a, &b);
+            if (got == 2) app->idle_paused = (b != 0);
+            else if (got == 1) app->idle_paused = (a != 0);
             if (!app->reload_timer_id) {
-                app->reload_timer_id = g_timeout_add(360, delayed_reload_cb, app);
+                /* Daemon flushes config.json synchronously BEFORE broadcasting CHANGED! */
+                app->reload_timer_id = g_timeout_add(45, delayed_reload_cb, app);
             }
         }
     }
@@ -184,6 +185,67 @@ bool daemon_ipc_send(AppState *app, const char *cmd) {
         close_daemon_conn(app);
     }
     g_free(line);
+    return false;
+}
+
+bool daemon_ipc_request(AppState *app, const char *cmd, char *reply_buf, size_t reply_cap) {
+    if (reply_buf && reply_cap > 0) reply_buf[0] = '\0';
+    if (!app || !cmd || !cmd[0]) return false;
+    init_sock_path(app);
+
+    size_t len = strlen(cmd);
+    char *line = g_malloc(len + 2);
+    memcpy(line, cmd, len);
+    line[len] = '\n';
+    line[len + 1] = '\0';
+
+    for (int attempt = 0; attempt < 2; attempt++) {
+        int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) break;
+        struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct sockaddr_un a;
+        memset(&a, 0, sizeof(a));
+        a.sun_family = AF_UNIX;
+        if (strlen(app->daemon_sock_path) >= sizeof(a.sun_path)) { close(fd); break; }
+        strcpy(a.sun_path, app->daemon_sock_path);
+
+        if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+            close(fd);
+            if (attempt == 0 && strcmp(cmd, "QUIT") != 0 && strcmp(cmd, "REPAIR") != 0) {
+                if (try_respawn_daemon(app)) continue;
+            }
+            break;
+        }
+        size_t sent = 0;
+        bool ok = true;
+        while (sent < len + 1) {
+            ssize_t w = send(fd, line + sent, (len + 1) - sent, MSG_NOSIGNAL);
+            if (w < 0) { if (errno == EINTR) continue; ok = false; break; }
+            sent += (size_t)w;
+        }
+        if (ok) {
+            char rbuf[512];
+            ssize_t rn = recv(fd, rbuf, sizeof(rbuf) - 1, 0);
+            close(fd);
+            g_free(line);
+            if (rn > 0) {
+                rbuf[rn] = '\0';
+                char *nl = strchr(rbuf, '\n');
+                if (nl) *nl = '\0';
+                if (reply_buf && reply_cap > 0) {
+                    snprintf(reply_buf, reply_cap, "%s", rbuf);
+                }
+                if (g_str_has_prefix(rbuf, "ERR")) return false;
+                return true;
+            }
+            return true;
+        }
+        close(fd);
+    }
+    g_free(line);
+    if (reply_buf && reply_cap > 0) snprintf(reply_buf, reply_cap, "ERR disconnected");
     return false;
 }
 

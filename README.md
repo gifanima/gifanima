@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.8.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.8.2" />
+    <img src="https://img.shields.io/badge/v2.9.0-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.0" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -36,8 +36,8 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 ## Download
 
-- **Linux (x86_64):** [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) — 1,58 MB (portátil)
-- **Windows (x64):** [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) — 1,57 MB (executável único)
+- **Linux (x86_64):** [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) — 1,59 MB (portátil)
+- **Windows (x64):** [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) — 1,58 MB (executável único)
 
 ## Recursos
 
@@ -58,14 +58,12 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.8.2
+## Novidades da v2.9.0
 
-- Corrigido o crash da aba Online no Linux (AppImage) quando `XDG_DATA_DIRS` estava vazio.
-- Fundo rosa reimplementado com 3 sprites radiais pré-renderizados em ~33 FPS.
-- Logo em alta resolução (`256×256` na sidebar e `512×512` em Sobre).
-- Ícone discreto de atualizações no canto superior direito com opção de atualização automática.
-- Toolbar Online compacta com categorias em barra horizontal rolável, correção do limite de 2 tags do Danbooru e adição de PurrBot e nekos.life.
-- Rodapé ajustado (*Encerrar app* sem corte no modo janela).
+- **Auditoria e correções de estabilidade (Linux e Windows):** persistência atômica (`tmp` + `fsync`/`FlushFileBuffers` + `rename`/`MoveFileExW`), confirmação real `OK`/`ERR` no IPC do daemon, proteção contra remoção de arquivo em uso, bloqueio de downloads duplicados simultâneos, reset automático do modo substituir ao sair da aba Online e correção de prefixo no diretório da biblioteca.
+- **Animações refinadas nos GIFs (0% CPU extra em repouso):** entrada elástica com onda radial Sakura ao adicionar, saída suave (encolhimento, leve elevação, inclinação e fade) ao remover/limpar, espelhamento 3D suave (`sx: +1 → 0 → -1` com leve squash vertical) e transição cross-morph ao substituir.
+- **Mini painel redesenhado e animado (botão direito):** indicador pulsante de status, brilho interno sutil no topo, transições suaves de hover/ativo, halos animados nos sliders, **pílula deslizante animada** no seletor de velocidade (`0.5×`–`2×`), abertura com scale+fade+slide e fechamento suave com fade-out.
+- Mantidos todos os aprimoramentos da v2.8.2: renderizador GPU/Vulkan 60 FPS no Linux (~4% CPU), fontes nítidas, diálogo nativo *Salvar como*, 8 fontes online e ícone discreto de atualizações.
 
 ## Como compilar
 

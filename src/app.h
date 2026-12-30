@@ -14,7 +14,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.8.2"
+#define APP_VERSION     "2.9.0"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 #define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
@@ -222,6 +222,7 @@ struct _AppState {
     bool online_loading;
     bool online_ui_updating;
     GPtrArray *online_items; /* OnlineItem* */
+    GHashTable *online_inflight; /* char* URL keys preventing duplicate concurrent Add/Download */
     SoupSession *soup;
 
     /* Active overlays & settings */
@@ -280,6 +281,7 @@ struct _AppState {
 
 /* ---- Daemon IPC helpers (in main.c) ---- */
 bool daemon_ipc_send(AppState *app, const char *cmd);
+bool daemon_ipc_request(AppState *app, const char *cmd, char *reply_buf, size_t reply_cap);
 void daemon_ipc_reload_overlays(AppState *app);
 
 /* ---- config.c ---- */
@@ -330,6 +332,7 @@ void online_init(AppState *app);
 void online_cleanup(AppState *app);
 void online_fetch_catalog(AppState *app, OnlineSource source, const char *category, bool append);
 typedef void (*OnlineDownloadCb)(AppState *app, const OnlineItemMeta *meta, const char *local_path, GError *err, gpointer user_data);
+bool online_is_inflight(AppState *app, const char *url);
 void online_download_by_uid(AppState *app, guint64 uid, const OnlineItemMeta *fallback_meta, const char *url,
                             bool save_to_library, OnlineDownloadCb cb, gpointer user_data);
 const char *const *online_get_categories(OnlineSource source, int *out_count);

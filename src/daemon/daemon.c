@@ -31,9 +31,10 @@
 #include <linux/input-event-codes.h>
 
 #define MAX_OVERLAYS 64
+#define MAX_DESPAWN  64
 #define MAX_CLIENTS  16
-#define MENU_W       246
-#define MENU_PAD     10
+#define MENU_W       258
+#define MENU_PAD     13
 
 /* ---- Monotonic time in ms ---- */
 static uint64_t now_ms(void) {
@@ -125,6 +126,13 @@ typedef struct {
 
 typedef struct _Daemon Daemon;
 
+typedef enum {
+    ANIM_NONE = 0,
+    ANIM_SPAWN,
+    ANIM_DESPAWN,
+    ANIM_REPLACE_IN
+} OverlayAnimMode;
+
 typedef struct {
     char *id;
     char *name;
@@ -139,6 +147,17 @@ typedef struct {
     bool visible;
     bool flip_x;
     bool pixel_art;
+
+    /* Refined visual animations */
+    OverlayAnimMode anim_mode;
+    uint64_t anim_start_ms;
+    bool anim_pending_start; /* start spawn timer on first wl configure */
+    bool removing;
+    double despawn_tilt_dir;
+    bool flip_anim_active;
+    uint64_t flip_start_ms;
+    double flip_from_sx;
+    double flip_to_sx;
 
     StreamAnim *anim;
     int surf_w, surf_h;
@@ -193,6 +212,7 @@ typedef struct {
 typedef struct {
     bool open;
     bool configured;
+    bool closing;
     Overlay *owner;
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
@@ -202,8 +222,16 @@ typedef struct {
     int width, height;
     int hover_idx;
     int dragging_slider; /* -1 none, 0 scale, 1 opacity */
-    double anim_t;       /* 0..1 smooth entrance animation */
+    double anim_t;       /* 0..1 smooth open/close progress */
     uint64_t anim_start_ms;
+    uint64_t close_start_ms;
+    uint64_t last_anim_ms;
+    uint64_t open_ms;    /* for subtle header status dot pulse */
+    double hover_t[MAX_MENU_HITS];
+    double active_t[MAX_MENU_HITS];
+    double slider_halo_t[2];
+    double speed_pill_pos;
+    double speed_pill_tgt;
     MenuHit hits[MAX_MENU_HITS];
     int hit_count;
 } PopupMenu;
@@ -214,6 +242,7 @@ struct _Daemon {
     bool all_hidden;
     bool idle_paused;
     bool dirty_save;
+    uint64_t config_seq;
     uint64_t save_deadline_ms;
     uint64_t restack_at_ms; /* re-stack LAYER_BOTTOM above desktop widgets after boot or edit mode */
     uint64_t last_health_ms;
@@ -227,7 +256,7 @@ struct _Daemon {
     bool effective_light;
 
     Settings settings;
-    Overlay *overlays[MAX_OVERLAYS];
+    Overlay *overlays[MAX_OVERLAYS + MAX_DESPAWN];
     int overlay_count;
     uint64_t id_seq;
 
@@ -282,7 +311,7 @@ struct _Daemon {
     int listen_fd;
     int clients[MAX_CLIENTS];
     int client_count;
-    char client_buf[MAX_CLIENTS][2048];
+    char client_buf[MAX_CLIENTS][4096];
     size_t client_len[MAX_CLIENTS];
 
     /* Launcher subprocess */
@@ -291,6 +320,7 @@ struct _Daemon {
 
 /* ---- Forward declarations ---- */
 static void menu_close(Daemon *d);
+static void menu_close_animated(Daemon *d);
 static void menu_open(Daemon *d, Overlay *ov, int px, int py);
 static void build_menu_layout(PopupMenu *m);
 static void menu_render(Daemon *d);
@@ -302,6 +332,9 @@ static void schedule_save(Daemon *d);
 static void save_config(Daemon *d);
 static void spawn_launcher(Daemon *d, const char *extra_arg1, const char *extra_arg2);
 static void daemon_broadcast_state(Daemon *d);
+static void daemon_broadcast_state_except(Daemon *d, int except_fd);
+static int  overlay_active_count(Daemon *d);
+static void overlay_start_flip(Overlay *ov);
 
 /* ---- Hyprland IPC cursorpos (fast 50ms timeout) ---- */
 static bool hypr_get_cursor(int *out_x, int *out_y) {
@@ -764,12 +797,34 @@ static void settings_defaults(Settings *s) {
     s->lang = LANG_PT_BR;
 }
 
+static int overlay_active_count(Daemon *d) {
+    int c = 0;
+    for (int i = 0; i < d->overlay_count; i++) {
+        if (d->overlays[i] && !d->overlays[i]->removing) c++;
+    }
+    return c;
+}
+
 static Overlay *overlay_find(Daemon *d, const char *id) {
     if (!id) return NULL;
     for (int i = 0; i < d->overlay_count; i++) {
-        if (d->overlays[i] && strcmp(d->overlays[i]->id, id) == 0) return d->overlays[i];
+        if (d->overlays[i] && !d->overlays[i]->removing && strcmp(d->overlays[i]->id, id) == 0)
+            return d->overlays[i];
     }
     return NULL;
+}
+
+static void overlay_free(Overlay *ov);
+
+static void overlay_finalize_remove(Daemon *d, Overlay *ov) {
+    for (int i = 0; i < d->overlay_count; i++) {
+        if (d->overlays[i] == ov) {
+            overlay_free(ov);
+            for (int j = i; j + 1 < d->overlay_count; j++) d->overlays[j] = d->overlays[j + 1];
+            d->overlays[--d->overlay_count] = NULL;
+            return;
+        }
+    }
 }
 
 static void name_from_path(const char *path, char *out, size_t cap) {
@@ -781,13 +836,37 @@ static void name_from_path(const char *path, char *out, size_t cap) {
     for (char *p = out; *p; p++) if (*p == '_' || *p == '-') *p = ' ';
 }
 
+static double speed_to_pill_idx(double spd) {
+    if (spd < 0.75) return 0.0;
+    if (spd < 1.25) return 1.0;
+    if (spd < 1.75) return 2.0;
+    return 3.0;
+}
+
 static Overlay *overlay_add(Daemon *d, const char *path, const char *name, const char *source,
-                            bool pixel_art, const char *fixed_id) {
-    if (d->overlay_count >= MAX_OVERLAYS) return NULL;
+                            bool pixel_art, const char *fixed_id, bool animate_spawn,
+                            char *err_out, size_t err_cap) {
+    if (overlay_active_count(d) >= MAX_OVERLAYS) {
+        if (err_out && err_cap) snprintf(err_out, err_cap, "max_overlays");
+        return NULL;
+    }
+    /* Free oldest despawning overlay if array is full so CLEAR_ALL -> ADD never blocks */
+    while (d->overlay_count >= MAX_OVERLAYS + MAX_DESPAWN) {
+        int found = -1;
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (d->overlays[i] && d->overlays[i]->removing) { found = i; break; }
+        }
+        if (found < 0) {
+            if (err_out && err_cap) snprintf(err_out, err_cap, "max_overlays");
+            return NULL;
+        }
+        overlay_finalize_remove(d, d->overlays[found]);
+    }
     char err[160] = {0};
     StreamAnim *sa = stream_anim_open(path, 560, err, sizeof(err));
     if (!sa) {
         fprintf(stderr, "gifanima: failed to open %s: %s\n", path, err);
+        if (err_out && err_cap) snprintf(err_out, err_cap, "%s", err[0] ? err : "invalid_file");
         return NULL;
     }
 
@@ -820,14 +899,21 @@ static Overlay *overlay_add(Daemon *d, const char *path, const char *name, const
     ov->paused = false;
     ov->locked = d->settings.lock_new_gifs;
     ov->visible = true;
+    ov->despawn_tilt_dir = (d->id_seq & 1) ? 1.0 : -1.0;
     ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
     ov->surf_h = clamp_i((int)lround((double)stream_anim_height(sa) * ov->scale), 24, 2400);
 
-    int off = (d->overlay_count % 6) * 32 - 60;
+    int ac = overlay_active_count(d);
+    int off = (ac % 6) * 32 - 60;
     ov->x = clamp_i((d->screen_w - ov->surf_w) / 2 + off, 0, d->screen_w > ov->surf_w ? d->screen_w - ov->surf_w : 0);
     ov->y = clamp_i((d->screen_h - ov->surf_h) / 2 + off, 0, d->screen_h > ov->surf_h ? d->screen_h - ov->surf_h : 0);
     ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(sa) / ov->speed);
     ov->need_redraw = true;
+    if (animate_spawn) {
+        ov->anim_mode = ANIM_SPAWN;
+        ov->anim_pending_start = true;
+        ov->anim_start_ms = now_ms();
+    }
 
     d->overlays[d->overlay_count++] = ov;
     return ov;
@@ -847,18 +933,44 @@ static void overlay_free(Overlay *ov) {
     free(ov);
 }
 
-static void overlay_remove(Daemon *d, Overlay *ov) {
-    for (int i = 0; i < d->overlay_count; i++) {
-        if (d->overlays[i] == ov) {
-            overlay_free(ov);
-            for (int j = i; j + 1 < d->overlay_count; j++) d->overlays[j] = d->overlays[j + 1];
-            d->overlays[--d->overlay_count] = NULL;
-            schedule_save(d);
-            sd_tray_refresh(d->tray);
-            daemon_broadcast_state(d);
-            return;
-        }
+static void overlay_start_flip(Overlay *ov) {
+    if (!ov || ov->removing) return;
+    double cur_sx = ov->flip_x ? -1.0 : 1.0;
+    if (ov->flip_anim_active) {
+        double p = clamp_d((double)(now_ms() - ov->flip_start_ms) / 220.0, 0.0, 1.0);
+        double e = p < 0.5 ? 4.0 * p * p * p : 1.0 - pow(-2.0 * p + 2.0, 3.0) / 2.0;
+        cur_sx = ov->flip_from_sx + (ov->flip_to_sx - ov->flip_from_sx) * e;
     }
+    ov->flip_x = !ov->flip_x;
+    ov->flip_from_sx = cur_sx;
+    ov->flip_to_sx = ov->flip_x ? -1.0 : 1.0;
+    ov->flip_start_ms = now_ms();
+    ov->flip_anim_active = true;
+    ov->need_redraw = true;
+    overlay_commit(ov);
+}
+
+static void overlay_remove(Daemon *d, Overlay *ov, bool immediate, int except_fd) {
+    if (!ov) return;
+    if (immediate || !ov->surface || !ov->configured || !ov->visible || d->all_hidden) {
+        overlay_finalize_remove(d, ov);
+        save_config(d);
+        sd_tray_refresh(d->tray);
+        daemon_broadcast_state_except(d, except_fd);
+        return;
+    }
+    if (ov->removing) return;
+    ov->removing = true;
+    ov->anim_mode = ANIM_DESPAWN;
+    ov->anim_pending_start = false;
+    ov->anim_start_ms = now_ms();
+    ov->need_redraw = true;
+    if (d->menu.open && d->menu.owner == ov) menu_close(d);
+    if (d->drag_item == ov) { d->dragging = false; d->drag_item = NULL; }
+    if (d->ptr_overlay == ov) d->ptr_overlay = NULL;
+    save_config(d);
+    sd_tray_refresh(d->tray);
+    daemon_broadcast_state_except(d, except_fd);
 }
 
 static void load_config(Daemon *d) {
@@ -929,7 +1041,7 @@ static void load_config(Daemon *d) {
                     json_read_str(item_json, "source", src, sizeof(src));
                     json_read_str(item_json, "id", id, sizeof(id));
                     bool pix = json_read_bool(item_json, "pixel_art", false);
-                    Overlay *ov = overlay_add(d, path, name, src, pix, id);
+                    Overlay *ov = overlay_add(d, path, name, src, pix, id, false, NULL, 0);
                     if (ov) {
                         ov->x = (int)json_read_num(item_json, "x", ov->x);
                         ov->y = (int)json_read_num(item_json, "y", ov->y);
@@ -1012,8 +1124,13 @@ static void reload_settings_only(Daemon *d) {
 
 static void save_config(Daemon *d) {
     d->dirty_save = false;
-    FILE *fp = fopen(d->config_path, "wb");
-    if (!fp) return;
+    d->config_seq++;
+    char tmp_path[620];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", d->config_path, (long)getpid());
+    int tfd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (tfd < 0) return;
+    FILE *fp = fdopen(tfd, "wb");
+    if (!fp) { close(tfd); unlink(tmp_path); return; }
     fprintf(fp,
         "{\n"
         "  \"settings\" : {\n"
@@ -1046,9 +1163,12 @@ static void save_config(Daemon *d) {
         d->settings.theme,
         g_lang_codes[d->settings.lang]);
 
+    int written = 0;
     for (int i = 0; i < d->overlay_count; i++) {
         Overlay *ov = d->overlays[i];
-        fprintf(fp, "%s\n    {\n", i > 0 ? "," : "");
+        if (!ov || ov->removing) continue;
+        fprintf(fp, "%s\n    {\n", written > 0 ? "," : "");
+        written++;
         fputs("      \"id\" : ", fp);     json_escape_write(fp, ov->id);     fputs(",\n", fp);
         fputs("      \"name\" : ", fp);   json_escape_write(fp, ov->name);   fputs(",\n", fp);
         fputs("      \"path\" : ", fp);   json_escape_write(fp, ov->path);   fputs(",\n", fp);
@@ -1072,13 +1192,19 @@ static void save_config(Daemon *d) {
             ov->flip_x ? "true" : "false",
             ov->pixel_art ? "true" : "false");
     }
-    fprintf(fp, "%s]\n}\n", d->overlay_count > 0 ? "\n  " : "");
-    fclose(fp);
+    fprintf(fp, "%s]\n}\n", written > 0 ? "\n  " : "");
+    bool ok = (ferror(fp) == 0 && fflush(fp) == 0 && fsync(fileno(fp)) == 0);
+    if (fclose(fp) != 0) ok = false;
+    if (ok) {
+        if (rename(tmp_path, d->config_path) != 0) unlink(tmp_path);
+    } else {
+        unlink(tmp_path);
+    }
 }
 
 static void schedule_save(Daemon *d) {
     d->dirty_save = true;
-    d->save_deadline_ms = now_ms() + 300;
+    d->save_deadline_ms = now_ms() + 250;
 }
 
 /* ---- Wayland Overlay Surface ---- */
@@ -1116,27 +1242,116 @@ static void overlay_render_buf(Overlay *ov) {
         cairo_surface_destroy(cs);
         return;
     }
-    {
-        double sx = (double)w / (double)stream_anim_width(ov->anim);
-        double sy = (double)h / (double)stream_anim_height(ov->anim);
+
+    uint64_t tnow = now_ms();
+    double anim_scale = 1.0;
+    double anim_alpha = 1.0;
+    double anim_dy = 0.0;
+    double anim_rot = 0.0;
+    double ripple_p = -1.0; /* >= 0 draws subtle sakura radial ripple */
+    double ripple_strength = 0.0;
+
+    if (ov->anim_mode == ANIM_SPAWN) {
+        if (ov->anim_pending_start) {
+            ov->anim_start_ms = tnow;
+            ov->anim_pending_start = false;
+        }
+        double p = clamp_d((double)(tnow - ov->anim_start_ms) / 280.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->anim_mode = ANIM_NONE;
+        } else {
+            /* Elastic pop-in: 0.42 -> ~1.05 -> 1.0 */
+            double c1 = 1.48;
+            double c3 = c1 + 1.0;
+            double e = 1.0 + c3 * pow(p - 1.0, 3.0) + c1 * pow(p - 1.0, 2.0);
+            anim_scale = 0.42 + (1.0 - 0.42) * e;
+            anim_alpha = clamp_d(p * 1.8, 0.0, 1.0);
+            ripple_p = p;
+            ripple_strength = 0.36;
+        }
+    } else if (ov->anim_mode == ANIM_DESPAWN) {
+        double p = clamp_d((double)(tnow - ov->anim_start_ms) / 190.0, 0.0, 1.0);
+        double e = p * p * p; /* easeInCubic */
+        anim_scale = 1.0 - 0.70 * e; /* 1.0 -> 0.30 */
+        anim_dy = -16.0 * e;
+        anim_rot = 0.10 * ov->despawn_tilt_dir * e;
+        anim_alpha = clamp_d((1.0 - p) * (1.0 - p * 0.25), 0.0, 1.0);
+    } else if (ov->anim_mode == ANIM_REPLACE_IN) {
+        double p = clamp_d((double)(tnow - ov->anim_start_ms) / 260.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->anim_mode = ANIM_NONE;
+        } else {
+            double c1 = 1.15;
+            double c3 = c1 + 1.0;
+            double e = 1.0 + c3 * pow(p - 1.0, 3.0) + c1 * pow(p - 1.0, 2.0);
+            anim_scale = 0.78 + (1.0 - 0.78) * e;
+            anim_alpha = clamp_d(0.35 + 0.65 * p, 0.0, 1.0);
+            ripple_p = p;
+            ripple_strength = 0.42;
+        }
+    }
+
+    /* 3D-like horizontal flip animation (sx: +1 -> 0 -> -1 with subtle vertical squash) */
+    double flip_sx = ov->flip_x ? -1.0 : 1.0;
+    double flip_sy = 1.0;
+    if (ov->flip_anim_active) {
+        double p = clamp_d((double)(tnow - ov->flip_start_ms) / 220.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->flip_anim_active = false;
+        } else {
+            double e = p < 0.5 ? 4.0 * p * p * p : 1.0 - pow(-2.0 * p + 2.0, 3.0) / 2.0;
+            flip_sx = ov->flip_from_sx + (ov->flip_to_sx - ov->flip_from_sx) * e;
+            flip_sy = 1.0 - 0.06 * sin(p * M_PI);
+        }
+    }
+
+    double base_sx = (double)w / (double)stream_anim_width(ov->anim);
+    double base_sy = (double)h / (double)stream_anim_height(ov->anim);
+    double draw_sx = base_sx * anim_scale * flip_sx;
+    double draw_sy = base_sy * anim_scale * flip_sy;
+
+    /* Draw subtle sakura radial ripple strictly inside the buffer */
+    if (ripple_p >= 0.0 && ripple_p < 1.0) {
+        double max_r = (w < h ? w : h) * 0.47;
+        double rp_ease = 1.0 - pow(1.0 - ripple_p, 2.5);
+        double rr = max_r * (0.28 + 0.72 * rp_ease);
+        double ra = ripple_strength * (1.0 - ripple_p);
         cairo_save(cr);
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-        if (ov->flip_x) {
-            cairo_translate(cr, (double)w, 0);
-            cairo_scale(cr, -sx, sy);
-        } else {
-            cairo_scale(cr, sx, sy);
+        cairo_arc(cr, w * 0.5, h * 0.5, rr, 0, 2 * M_PI);
+        if (ov->d->effective_light) cairo_set_source_rgba(cr, 0.910, 0.365, 0.624, ra * 0.9);
+        else                        cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, ra);
+        cairo_set_line_width(cr, 2.0 * (1.0 - ripple_p) + 0.8);
+        cairo_stroke(cr);
+        if (ov->anim_mode == ANIM_REPLACE_IN) {
+            cairo_pattern_t *glow = cairo_pattern_create_radial(
+                w * 0.5, h * 0.5, 0.0, w * 0.5, h * 0.5, rr);
+            cairo_pattern_add_color_stop_rgba(glow, 0.0, 1.0, 0.463, 0.722, ra * 0.35);
+            cairo_pattern_add_color_stop_rgba(glow, 1.0, 1.0, 0.463, 0.722, 0.0);
+            cairo_arc(cr, w * 0.5, h * 0.5, rr, 0, 2 * M_PI);
+            cairo_set_source(cr, glow);
+            cairo_fill(cr);
+            cairo_pattern_destroy(glow);
         }
+        cairo_restore(cr);
+    }
+
+    if (fabs(draw_sx) > 0.015 && fabs(draw_sy) > 0.015 && anim_alpha > 0.01) {
+        cairo_save(cr);
+        cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+        cairo_translate(cr, w * 0.5, h * 0.5 + anim_dy);
+        if (fabs(anim_rot) > 0.0005) cairo_rotate(cr, anim_rot);
+        cairo_scale(cr, draw_sx, draw_sy);
+        cairo_translate(cr, -(double)stream_anim_width(ov->anim) * 0.5,
+                            -(double)stream_anim_height(ov->anim) * 0.5);
         cairo_set_source_surface(cr, src, 0, 0);
         cairo_pattern_set_filter(cairo_get_source(cr),
                                  ov->pixel_art ? CAIRO_FILTER_NEAREST : CAIRO_FILTER_BILINEAR);
-        double a = clamp_d(ov->opacity, 0.15, 1.0);
+        double a = clamp_d(ov->opacity * anim_alpha, 0.0, 1.0);
         if (a >= 0.999) cairo_paint(cr);
         else cairo_paint_with_alpha(cr, a);
         cairo_restore(cr);
     }
-
-    /* No green/teal outline when dragging — keep GIF clean */
 
     cairo_destroy(cr);
     cairo_surface_destroy(cs);
@@ -1144,7 +1359,7 @@ static void overlay_render_buf(Overlay *ov) {
     wl_surface_attach(ov->surface, b->wl_buf, 0, 0);
     wl_surface_damage_buffer(ov->surface, 0, 0, w, h);
     b->busy = true;
-    b->busy_since_ms = now_ms();
+    b->busy_since_ms = tnow;
     ov->cur_buf = bi;
     ov->need_redraw = false;
 }
@@ -1227,6 +1442,10 @@ static void on_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
     Overlay *ov = (Overlay *)data;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
     ov->configured = true;
+    if (ov->anim_pending_start) {
+        ov->anim_start_ms = now_ms();
+        ov->anim_pending_start = false;
+    }
     ov->need_redraw = true;
     overlay_render_buf(ov);
     wl_surface_commit(ov->surface);
@@ -1237,7 +1456,7 @@ static void on_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     Overlay *ov = (Overlay *)data;
     overlay_destroy_wl(ov);
     /* Auto-recover surface if compositor closed it (DPMS wake, monitor hotplug, reload) */
-    if (ov && ov->d && ov->visible && !ov->d->all_hidden) {
+    if (ov && ov->d && !ov->removing && ov->visible && !ov->d->all_hidden) {
         ov->recreate_at_ms = now_ms() + 600;
     }
 }
@@ -1337,19 +1556,19 @@ static void build_menu_layout(PopupMenu *m) {
     Overlay *ov = m->owner;
     AppLang lang = ov->d->settings.lang;
     m->hit_count = 0;
-    const int pad = 12;
-    const int cw = MENU_W - pad * 2; /* 220 */
+    const int pad = MENU_PAD;
+    const int cw = MENU_W - pad * 2;
     const bool anim = stream_anim_is_animated(ov->anim);
 
     /* Header: scale reset pill at top-right */
-    add_hit(m, MACT_SCALE_RESET, MENU_W - pad - 48, 12, 48, 20, 1.0, "100%", false, false);
+    add_hit(m, MACT_SCALE_RESET, MENU_W - pad - 50, 12, 50, 21, 1.0, "100%", false, false);
 
     /* Quick-action icon dock */
-    int y = 48;
+    int y = 49;
     int n_tiles = anim ? 4 : 3;
     int gap = 6;
     int tw = (cw - gap * (n_tiles - 1)) / n_tiles;
-    int th = 44;
+    int th = 46;
     int tx = pad;
     if (anim) {
         add_hit(m, MACT_PAUSE, tx, y, tw, th, 0,
@@ -1364,29 +1583,30 @@ static void build_menu_layout(PopupMenu *m) {
     tx += tw + gap;
     add_hit(m, MACT_FLIP, tx, y, tw, th, 0,
             tr_lang(lang, STR_CTX_FLIP), false, ov->flip_x);
-    y += th + 15; /* dock + gap + sep + gap */
+    y += th + 16; /* dock + gap + sep + gap */
 
     /* Size slider */
     y += 14;
-    add_hit(m, MACT_SCALE_SLIDER, pad, y, cw, 18, 0, tr_lang(lang, STR_CTX_SIZE), false, false);
-    y += 22;
+    add_hit(m, MACT_SCALE_SLIDER, pad, y, cw, 20, 0, tr_lang(lang, STR_CTX_SIZE), false, false);
+    y += 24;
 
     /* Opacity slider */
     y += 14;
-    add_hit(m, MACT_OPACITY_SLIDER, pad, y, cw, 18, 0, tr_lang(lang, STR_CTX_OPACITY), false, false);
-    y += 22;
+    add_hit(m, MACT_OPACITY_SLIDER, pad, y, cw, 20, 0, tr_lang(lang, STR_CTX_OPACITY), false, false);
+    y += 24;
 
     /* Segmented speed selector */
     if (anim) {
-        y += 15;
+        y += 16;
         const char *lbls[] = { "0.5×", "1×", "1.5×", "2×" };
         const double vals[] = { 0.5, 1.0, 1.5, 2.0 };
         int sw = (cw - 6) / 4;
         for (int i = 0; i < 4; i++) {
-            add_hit(m, MACT_SPEED, pad + 3 + i * sw, y + 3, sw, 20, vals[i],
+            add_hit(m, MACT_SPEED, pad + 3 + i * sw, y + 3, sw, 22, vals[i],
                     lbls[i], false, fabs(ov->speed - vals[i]) < 0.08);
         }
-        y += 33;
+        m->speed_pill_tgt = speed_to_pill_idx(ov->speed);
+        y += 36;
     } else {
         y += 4;
     }
@@ -1394,17 +1614,17 @@ static void build_menu_layout(PopupMenu *m) {
     y += 8; /* sep */
 
     /* Minimal action rows */
-    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_CENTER), false, false);
-    y += 28;
-    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_REP_LOCAL), false, false);
-    y += 28;
-    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_REP_ONLINE), false, false);
-    y += 28;
-    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 27, 0, tr_lang(lang, STR_CTX_OPEN_LAUNCHER), false, false);
-    y += 36; /* row + sep */
+    add_hit(m, MACT_CENTER, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_CENTER), false, false);
+    y += 29;
+    add_hit(m, MACT_REPLACE_LOCAL, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_REP_LOCAL), false, false);
+    y += 29;
+    add_hit(m, MACT_REPLACE_ONLINE, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_REP_ONLINE), false, false);
+    y += 29;
+    add_hit(m, MACT_OPEN_LAUNCHER, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_OPEN_LAUNCHER), false, false);
+    y += 37; /* row + sep */
 
-    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 28, 0, tr_lang(lang, STR_CTX_REMOVE), true, false);
-    y += 34;
+    add_hit(m, MACT_REMOVE, 8, y, MENU_W - 16, 29, 0, tr_lang(lang, STR_CTX_REMOVE), true, false);
+    y += 36;
 
     m->width = MENU_W;
     m->height = y;
@@ -1564,13 +1784,14 @@ static void draw_menu_icon(cairo_t *cr, MenuAct act, double cx, double cy, bool 
     cairo_restore(cr);
 }
 
-static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, bool hovered, bool light) {
+static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, double halo_t, bool light) {
     norm = clamp_d(norm, 0.0, 1.0);
+    halo_t = clamp_d(halo_t, 0.0, 1.0);
     double cy = y + h * 0.5;
     double tx = x + 6;
     double tw = w - 12;
     /* M3 slim rounded track */
-    rounded_rect(cr, tx, cy - 2.0, tw, 4.0, 2.0);
+    rounded_rect(cr, tx, cy - 2.2, tw, 4.4, 2.2);
     if (light) cairo_set_source_rgba(cr, 0.24, 0.12, 0.18, 0.14);
     else       cairo_set_source_rgba(cr, 1, 1, 1, 0.13);
     cairo_fill(cr);
@@ -1585,35 +1806,91 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, bo
             cairo_pattern_add_color_stop_rgba(g, 0.0, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
             cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.463, 0.722, 1.0);   /* #ff76b8 */
         }
-        rounded_rect(cr, tx, cy - 2.0, fw, 4.0, 2.0);
+        rounded_rect(cr, tx, cy - 2.2, fw, 4.4, 2.2);
         cairo_set_source(cr, g);
         cairo_fill(cr);
         cairo_pattern_destroy(g);
     }
-    /* refined M3 crisp thumb */
+    /* refined M3 crisp thumb with animated expanding halo */
     double kx = tx + fw;
-    cairo_new_path(cr);
-    if (hovered) {
-        cairo_arc(cr, kx, cy, 9.5, 0, 2 * M_PI);
-        if (light) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.18);
-        else       cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
+    if (halo_t > 0.01) {
+        double hr = 5.5 + 5.5 * halo_t;
+        cairo_new_path(cr);
+        cairo_arc(cr, kx, cy, hr, 0, 2 * M_PI);
+        if (light) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.19 * halo_t);
+        else       cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.24 * halo_t);
         cairo_fill(cr);
     }
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, cy, hovered ? 6.2 : 5.5, 0, 2 * M_PI);
+    cairo_new_path(cr);
+    cairo_arc(cr, kx, cy, 5.5 + 1.0 * halo_t, 0, 2 * M_PI);
     cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
     cairo_fill_preserve(cr);
     if (light) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.95);
     else       cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
-    cairo_set_line_width(cr, 1.7);
+    cairo_set_line_width(cr, 1.7 + 0.25 * halo_t);
     cairo_stroke(cr);
 }
 
 static void draw_sep(cairo_t *cr, int w, int y, bool light) {
     if (light) cairo_set_source_rgba(cr, 0.24, 0.12, 0.18, 0.09);
     else       cairo_set_source_rgba(cr, 1, 1, 1, 0.068);
-    cairo_rectangle(cr, 12, y, w - 24, 1);
+    cairo_rectangle(cr, MENU_PAD, y, w - MENU_PAD * 2, 1);
     cairo_fill(cr);
+}
+
+static void lerp_rgba(cairo_t *cr,
+                      double r0, double g0, double b0, double a0,
+                      double r1, double g1, double b1, double a1,
+                      double t) {
+    t = clamp_d(t, 0.0, 1.0);
+    cairo_set_source_rgba(cr,
+        r0 + (r1 - r0) * t, g0 + (g1 - g0) * t, b0 + (b1 - b0) * t, a0 + (a1 - a0) * t);
+}
+
+static bool menu_step_animations(Daemon *d, uint64_t tnow) {
+    PopupMenu *m = &d->menu;
+    if (!m->open || !m->configured) return false;
+    double dt = m->last_anim_ms > 0 ? clamp_d((double)(tnow - m->last_anim_ms) / 1000.0, 0.001, 0.05) : 0.016;
+    m->last_anim_ms = tnow;
+    bool more = false;
+
+    if (m->closing) {
+        double p = clamp_d((double)(tnow - m->close_start_ms) / 100.0, 0.0, 1.0);
+        m->anim_t = 1.0 - p;
+        return (p < 1.0);
+    }
+
+    if (m->anim_t < 1.0) {
+        double p = clamp_d((double)(tnow - m->anim_start_ms) / 165.0, 0.0, 1.0);
+        m->anim_t = p;
+        if (p < 1.0) more = true;
+    }
+
+    double k = 1.0 - exp(-dt * 18.0);
+    for (int i = 0; i < m->hit_count; i++) {
+        double ht_tgt = (i == m->hover_idx) ? 1.0 : 0.0;
+        double ac_tgt = m->hits[i].active ? 1.0 : 0.0;
+        m->hover_t[i] += (ht_tgt - m->hover_t[i]) * k;
+        m->active_t[i] += (ac_tgt - m->active_t[i]) * k;
+        if (fabs(m->hover_t[i] - ht_tgt) > 0.008) more = true; else m->hover_t[i] = ht_tgt;
+        if (fabs(m->active_t[i] - ac_tgt) > 0.008) more = true; else m->active_t[i] = ac_tgt;
+    }
+
+    /* Slider halos */
+    double h0_tgt = (m->dragging_slider == 0 || (m->hover_idx >= 0 && m->hits[m->hover_idx].act == MACT_SCALE_SLIDER)) ? 1.0 : 0.0;
+    double h1_tgt = (m->dragging_slider == 1 || (m->hover_idx >= 0 && m->hits[m->hover_idx].act == MACT_OPACITY_SLIDER)) ? 1.0 : 0.0;
+    m->slider_halo_t[0] += (h0_tgt - m->slider_halo_t[0]) * k;
+    m->slider_halo_t[1] += (h1_tgt - m->slider_halo_t[1]) * k;
+    if (fabs(m->slider_halo_t[0] - h0_tgt) > 0.008) more = true; else m->slider_halo_t[0] = h0_tgt;
+    if (fabs(m->slider_halo_t[1] - h1_tgt) > 0.008) more = true; else m->slider_halo_t[1] = h1_tgt;
+
+    /* Sliding speed pill */
+    double ks = 1.0 - exp(-dt * 16.0);
+    m->speed_pill_pos += (m->speed_pill_tgt - m->speed_pill_pos) * ks;
+    if (fabs(m->speed_pill_pos - m->speed_pill_tgt) > 0.008) more = true;
+    else m->speed_pill_pos = m->speed_pill_tgt;
+
+    return more;
 }
 
 static void menu_render(Daemon *d) {
@@ -1642,33 +1919,62 @@ static void menu_render(Daemon *d) {
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-    /* Smooth Material 3 entrance animation (fade + gentle slide) */
+    /* Smooth Material 3 open/close animation (fade + scale + slide) */
     double t = clamp_d(m->anim_t, 0.0, 1.0);
-    double ease = 1.0 - pow(1.0 - t, 3.0);
-    if (ease < 0.999) {
+    double ease = m->closing ? (t * t) : (1.0 - pow(1.0 - t, 3.0));
+    bool use_group = (ease < 0.999);
+    if (use_group) {
+        double sc = m->closing ? (0.96 + 0.04 * ease) : (0.94 + 0.06 * ease);
+        double dy = m->closing ? 0.0 : (1.0 - ease) * 6.0;
         cairo_push_group(cr);
-        cairo_translate(cr, 0, (1.0 - ease) * 8.0);
+        cairo_translate(cr, m->width * 0.5, m->height * 0.5 + dy);
+        cairo_scale(cr, sc, sc);
+        cairo_translate(cr, -m->width * 0.5, -m->height * 0.5);
     }
 
-    /* Material 3 surface with hairline tonal border */
+    /* Material 3 surface with subtle inner top sheen & hairline tonal border */
     rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 18.0);
     if (lt) cairo_set_source_rgba(cr, 1.0, 0.973, 0.984, 0.97); /* #fff8fb */
-    else    cairo_set_source_rgba(cr, 0.075, 0.082, 0.118, 0.96);
+    else    cairo_set_source_rgba(cr, 0.075, 0.082, 0.118, 0.965);
     cairo_fill_preserve(cr);
     if (lt) cairo_set_source_rgba(cr, 0.24, 0.09, 0.16, 0.12);
-    else    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.105);
+    else    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.115);
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
+
+    /* Inner top highlight line */
+    cairo_save(cr);
+    rounded_rect(cr, 1.5, 1.5, m->width - 3.0, m->height - 3.0, 17.0);
+    cairo_clip(cr);
+    cairo_pattern_t *sheen = cairo_pattern_create_linear(0, 0, m->width, 0);
+    cairo_pattern_add_color_stop_rgba(sheen, 0.0, 1, 1, 1, 0.0);
+    cairo_pattern_add_color_stop_rgba(sheen, 0.5, 1, 1, 1, lt ? 0.55 : 0.10);
+    cairo_pattern_add_color_stop_rgba(sheen, 1.0, 1, 1, 1, 0.0);
+    cairo_rectangle(cr, 0, 1, m->width, 1);
+    cairo_set_source(cr, sheen);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sheen);
+    cairo_restore(cr);
 
     PangoFontDescription *fd = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 9.5");
     PangoFontDescription *fd_sm = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 8");
     PangoFontDescription *fd_xs = pango_font_description_from_string("Plus Jakarta Sans, Inter, Sans 7");
 
-    /* Header: status dot + title */
-    double dot_cy = 22.0;
+    /* Header: pulsing status dot + title */
+    double dot_cx = 17.5, dot_cy = 22.5;
+    bool playing = (!ov->paused && !d->all_paused && !d->idle_paused);
+    if (playing && !ov->locked) {
+        double phase = fmod((double)(now_ms() - m->open_ms) / 1400.0, 1.0);
+        double pulse = 0.5 - 0.5 * cos(phase * 2.0 * M_PI);
+        cairo_new_path(cr);
+        cairo_arc(cr, dot_cx, dot_cy, 3.8 + 3.2 * pulse, 0, 2 * M_PI);
+        if (lt) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.24 * (1.0 - pulse * 0.5));
+        else    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.28 * (1.0 - pulse * 0.5));
+        cairo_fill(cr);
+    }
     cairo_new_path(cr);
-    cairo_arc(cr, 16.5, dot_cy, 3.0, 0, 2 * M_PI);
-    if (ov->paused || d->idle_paused) cairo_set_source_rgba(cr, 0.55, 0.59, 0.68, 0.85);
+    cairo_arc(cr, dot_cx, dot_cy, 3.1, 0, 2 * M_PI);
+    if (!playing) cairo_set_source_rgba(cr, 0.55, 0.59, 0.68, 0.85);
     else if (ov->locked) cairo_set_source_rgba(cr, 0.92, 0.58, 0.20, 0.95);
     else if (lt) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.95);
     else cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
@@ -1676,86 +1982,82 @@ static void menu_render(Daemon *d) {
 
     if (lt) cairo_set_source_rgba(cr, 0.125, 0.102, 0.118, 0.98);
     else    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
-    draw_text_w(cr, fd, ov->name, 26, 13.5, m->width - 90, PANGO_WEIGHT_SEMIBOLD, 0);
+    draw_text_w(cr, fd, ov->name, 27, 13.5, m->width - 96, PANGO_WEIGHT_SEMIBOLD, 0);
 
-    draw_sep(cr, m->width, 40, lt);
+    draw_sep(cr, m->width, 41, lt);
 
     bool speed_bg_drawn = false;
 
     /* Draw hits */
     for (int i = 0; i < m->hit_count; i++) {
         MenuHit *ht = &m->hits[i];
+        double hov_t = m->hover_t[i];
+        double act_t = m->active_t[i];
         bool hov = (i == m->hover_idx);
 
         if (ht->act == MACT_SCALE_RESET) {
             bool modified = fabs(ov->scale - 1.0) > 0.02;
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.0);
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.5);
             if (lt) {
-                if (hov) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.20);
-                else if (modified) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.12);
-                else cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.06);
+                double base_a = modified ? 0.12 : 0.06;
+                lerp_rgba(cr, modified ? 0.722 : 0.24, modified ? 0.161 : 0.10, modified ? 0.435 : 0.16, base_a,
+                              0.722, 0.161, 0.435, 0.22, hov_t);
             } else {
-                if (hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
-                else if (modified) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.12);
-                else cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+                double base_a = modified ? 0.13 : 0.065;
+                lerp_rgba(cr, modified ? 1.0 : 1.0, modified ? 0.463 : 1.0, modified ? 0.722 : 1.0, base_a,
+                              1.0, 0.463, 0.722, 0.24, hov_t);
             }
             cairo_fill(cr);
             char pct[24];
             snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
-            if (hov || modified) {
-                if (lt) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 1.0);
-                else    cairo_set_source_rgba(cr, 1.0, 0.56, 0.78, 1.0);
-            } else {
-                if (lt) cairo_set_source_rgba(cr, 0.40, 0.32, 0.36, 0.92);
-                else    cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.92);
-            }
-            draw_text_w(cr, fd_sm, pct, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w - 4, PANGO_WEIGHT_SEMIBOLD, 1);
+            if (lt) lerp_rgba(cr, modified ? 0.722 : 0.40, modified ? 0.161 : 0.32, modified ? 0.435 : 0.36, 0.94,
+                                  0.68, 0.14, 0.40, 1.0, hov_t);
+            else    lerp_rgba(cr, modified ? 1.0 : 0.72, modified ? 0.56 : 0.76, modified ? 0.78 : 0.84, 0.94,
+                                  1.0, 0.62, 0.82, 1.0, hov_t);
+            draw_text_w(cr, fd_sm, pct, ht->x + ht->w * 0.5, ht->y + 4.0, ht->w - 4, PANGO_WEIGHT_SEMIBOLD, 1);
             continue;
         }
 
         if (ht->act == MACT_PAUSE || ht->act == MACT_LOCK || ht->act == MACT_ONTOP || ht->act == MACT_FLIP) {
-            rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 12.0);
-            if (ht->active) {
-                if (lt) {
-                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, hov ? 0.20 : 0.13);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.42);
-                } else {
-                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, hov ? 0.22 : 0.14);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.42);
-                }
+            rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 12.5);
+            if (lt) {
+                double br = 0.24 + (0.722 - 0.24) * act_t;
+                double bg = 0.10 + (0.161 - 0.10) * act_t;
+                double bb = 0.16 + (0.435 - 0.16) * act_t;
+                double ba = (0.035 + 0.05 * hov_t) * (1.0 - act_t) + (0.13 + 0.07 * hov_t) * act_t;
+                cairo_set_source_rgba(cr, br, bg, bb, ba);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, br, bg, bb, (0.07 + 0.09 * hov_t) * (1.0 - act_t) + 0.44 * act_t);
             } else {
-                if (lt) {
-                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, hov ? 0.08 : 0.035);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, hov ? 0.15 : 0.07);
-                } else {
-                    cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.09 : 0.04);
-                    cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.15 : 0.06);
-                }
+                double br = 1.0;
+                double bg = 1.0 + (0.463 - 1.0) * act_t;
+                double bb = 1.0 + (0.722 - 1.0) * act_t;
+                double ba = (0.04 + 0.055 * hov_t) * (1.0 - act_t) + (0.14 + 0.08 * hov_t) * act_t;
+                cairo_set_source_rgba(cr, br, bg, bb, ba);
+                cairo_fill_preserve(cr);
+                cairo_set_source_rgba(cr, br, bg, bb, (0.065 + 0.09 * hov_t) * (1.0 - act_t) + 0.44 * act_t);
             }
             cairo_set_line_width(cr, 1.0);
             cairo_stroke(cr);
 
-            if (ht->active) {
-                if (lt) cairo_set_source_rgba(cr, 0.68, 0.14, 0.40, 1.0);
-                else    cairo_set_source_rgba(cr, 1.0, 0.56, 0.78, 1.0);
-            } else if (hov) {
-                if (lt) cairo_set_source_rgba(cr, 0.12, 0.09, 0.11, 1.0);
-                else    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+            if (lt) {
+                double ir = 0.36 * (1.0 - hov_t) + 0.12 * hov_t;
+                double ig = 0.28 * (1.0 - hov_t) + 0.09 * hov_t;
+                double ib = 0.32 * (1.0 - hov_t) + 0.11 * hov_t;
+                lerp_rgba(cr, ir, ig, ib, 0.96, 0.68, 0.14, 0.40, 1.0, act_t);
             } else {
-                if (lt) cairo_set_source_rgba(cr, 0.36, 0.28, 0.32, 0.95);
-                else    cairo_set_source_rgba(cr, 0.76, 0.80, 0.87, 0.95);
+                double ir = 0.76 * (1.0 - hov_t) + 0.96 * hov_t;
+                double ig = 0.80 * (1.0 - hov_t) + 0.97 * hov_t;
+                double ib = 0.87 * (1.0 - hov_t) + 0.99 * hov_t;
+                lerp_rgba(cr, ir, ig, ib, 0.96, 1.0, 0.56, 0.78, 1.0, act_t);
             }
 
-            draw_menu_icon(cr, ht->act, ht->x + ht->w * 0.5, ht->y + 15.5, ht->active);
-            draw_text_w(cr, fd_xs, ht->label, ht->x + ht->w * 0.5, ht->y + 27.5, ht->w - 4,
+            draw_menu_icon(cr, ht->act, ht->x + ht->w * 0.5, ht->y + 16.0, ht->active);
+            draw_text_w(cr, fd_xs, ht->label, ht->x + ht->w * 0.5, ht->y + 28.5, ht->w - 4,
                         ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
 
             if (ht->act == MACT_FLIP) {
-                draw_sep(cr, m->width, ht->y + ht->h + 7, lt);
+                draw_sep(cr, m->width, ht->y + ht->h + 8, lt);
             }
             continue;
         }
@@ -1763,28 +2065,28 @@ static void menu_render(Daemon *d) {
         if (ht->act == MACT_SCALE_SLIDER) {
             if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
             else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SIZE), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SIZE), MENU_PAD, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->scale * 100.0));
             if (lt) cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, 0.96);
             else    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
-            draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
+            draw_text_w(cr, fd_sm, val, m->width - MENU_PAD, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
             draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
-                        (ov->scale - 0.15) / (3.5 - 0.15), hov || m->dragging_slider == 0, lt);
+                        (ov->scale - 0.15) / (3.5 - 0.15), m->slider_halo_t[0], lt);
             continue;
         }
 
         if (ht->act == MACT_OPACITY_SLIDER) {
             if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
             else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_OPACITY), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
+            draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_OPACITY), MENU_PAD, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->opacity * 100.0));
             if (lt) cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, 0.96);
             else    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
-            draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
+            draw_text_w(cr, fd_sm, val, m->width - MENU_PAD, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
             draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
-                        (ov->opacity - 0.15) / (1.0 - 0.15), hov || m->dragging_slider == 1, lt);
+                        (ov->opacity - 0.15) / (1.0 - 0.15), m->slider_halo_t[1], lt);
             continue;
         }
 
@@ -1793,8 +2095,8 @@ static void menu_render(Daemon *d) {
                 speed_bg_drawn = true;
                 if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
                 else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
-                draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SPEED), 13, ht->y - 17.5, 110, PANGO_WEIGHT_MEDIUM, 0);
-                rounded_rect(cr, 12.5, ht->y - 2.5, (m->width - 24) - 1.0, 25.0, 12.5);
+                draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SPEED), MENU_PAD, ht->y - 18.0, 110, PANGO_WEIGHT_MEDIUM, 0);
+                rounded_rect(cr, MENU_PAD - 0.5, ht->y - 2.5, (m->width - MENU_PAD * 2) + 1.0, 27.0, 13.5);
                 if (lt) {
                     cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.04);
                     cairo_fill_preserve(cr);
@@ -1806,79 +2108,81 @@ static void menu_render(Daemon *d) {
                 }
                 cairo_set_line_width(cr, 1.0);
                 cairo_stroke(cr);
-            }
-            if (ht->active) {
-                rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 10.0);
+
+                /* Animated sliding pill inside segmented speed track */
+                double pill_x = MENU_PAD + 3.0 + m->speed_pill_pos * (double)ht->w;
+                rounded_rect(cr, pill_x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 10.5);
                 if (lt) {
-                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.16);
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.17);
                     cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.38);
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.40);
                 } else {
-                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.19);
                     cairo_fill_preserve(cr);
-                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.38);
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.42);
                 }
                 cairo_set_line_width(cr, 1.0);
                 cairo_stroke(cr);
-                if (lt) cairo_set_source_rgba(cr, 0.68, 0.14, 0.40, 1.0);
-                else    cairo_set_source_rgba(cr, 1.0, 0.58, 0.80, 1.0);
-            } else if (hov) {
-                rounded_rect(cr, ht->x + 1, ht->y + 1, ht->w - 2, ht->h - 2, 10.0);
-                if (lt) {
-                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.07);
-                    cairo_fill(cr);
-                    cairo_set_source_rgba(cr, 0.14, 0.10, 0.12, 0.98);
-                } else {
-                    cairo_set_source_rgba(cr, 1, 1, 1, 0.075);
-                    cairo_fill(cr);
-                    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
-                }
-            } else {
-                if (lt) cairo_set_source_rgba(cr, 0.38, 0.30, 0.34, 0.92);
-                else    cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.88);
             }
-            draw_text_w(cr, fd_sm, ht->label, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w,
+            if (!ht->active && hov_t > 0.02) {
+                rounded_rect(cr, ht->x + 1, ht->y + 1, ht->w - 2, ht->h - 2, 10.0);
+                if (lt) cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.06 * hov_t);
+                else    cairo_set_source_rgba(cr, 1, 1, 1, 0.07 * hov_t);
+                cairo_fill(cr);
+            }
+            if (lt) {
+                double ir = 0.38 * (1.0 - hov_t) + 0.14 * hov_t;
+                double ig = 0.30 * (1.0 - hov_t) + 0.10 * hov_t;
+                double ib = 0.34 * (1.0 - hov_t) + 0.12 * hov_t;
+                lerp_rgba(cr, ir, ig, ib, 0.92, 0.68, 0.14, 0.40, 1.0, act_t);
+            } else {
+                double ir = 0.72 * (1.0 - hov_t) + 0.95 * hov_t;
+                double ig = 0.76 * (1.0 - hov_t) + 0.96 * hov_t;
+                double ib = 0.84 * (1.0 - hov_t) + 0.98 * hov_t;
+                lerp_rgba(cr, ir, ig, ib, 0.90, 1.0, 0.58, 0.80, 1.0, act_t);
+            }
+            draw_text_w(cr, fd_sm, ht->label, ht->x + ht->w * 0.5, ht->y + 4.5, ht->w,
                         ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
             if (ht->val > 1.9) {
-                draw_sep(cr, m->width, ht->y + ht->h + 6, lt);
+                draw_sep(cr, m->width, ht->y + ht->h + 7, lt);
             }
             continue;
         }
 
-        /* Compact M3 action list rows */
-        if (hov) {
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.0);
-            if (ht->destructive) cairo_set_source_rgba(cr, 0.90, 0.26, 0.32, lt ? 0.12 : 0.15);
-            else if (lt) cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.065);
-            else cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
+        /* Compact M3 action list rows with smooth hover transition */
+        if (hov_t > 0.01) {
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.5);
+            if (ht->destructive) cairo_set_source_rgba(cr, 0.90, 0.26, 0.32, (lt ? 0.13 : 0.16) * hov_t);
+            else if (lt) cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.07 * hov_t);
+            else cairo_set_source_rgba(cr, 1, 1, 1, 0.075 * hov_t);
             cairo_fill(cr);
         }
         if (ht->destructive) {
-            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, hov ? 1.0 : 0.88);
-            else    cairo_set_source_rgba(cr, 0.98, 0.46, 0.48, hov ? 1.0 : 0.84);
+            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, 0.88 + 0.12 * hov_t);
+            else    cairo_set_source_rgba(cr, 0.98, 0.46, 0.48, 0.84 + 0.16 * hov_t);
         } else if (lt) {
-            cairo_set_source_rgba(cr, hov ? 0.12 : 0.38, hov ? 0.08 : 0.30, hov ? 0.10 : 0.34, 0.95);
+            lerp_rgba(cr, 0.38, 0.30, 0.34, 0.95, 0.12, 0.08, 0.10, 1.0, hov_t);
         } else {
-            cairo_set_source_rgba(cr, hov ? 0.98 : 0.62, hov ? 0.98 : 0.66, hov ? 0.99 : 0.75, 0.95);
+            lerp_rgba(cr, 0.62, 0.66, 0.75, 0.95, 0.98, 0.98, 0.99, 1.0, hov_t);
         }
         draw_menu_icon(cr, ht->act, ht->x + 16.0, ht->y + ht->h * 0.5, false);
 
         if (ht->destructive) {
-            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, hov ? 1.0 : 0.90);
-            else    cairo_set_source_rgba(cr, 0.98, 0.48, 0.50, hov ? 1.0 : 0.88);
+            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, 0.90 + 0.10 * hov_t);
+            else    cairo_set_source_rgba(cr, 0.98, 0.48, 0.50, 0.88 + 0.12 * hov_t);
         } else if (lt) {
             cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, hov ? 1.0 : 0.92);
         } else {
-            cairo_set_source_rgba(cr, hov ? 0.98 : 0.86, hov ? 0.98 : 0.88, hov ? 0.99 : 0.93, 0.96);
+            lerp_rgba(cr, 0.86, 0.88, 0.93, 0.96, 0.98, 0.98, 0.99, 1.0, hov_t);
         }
-        draw_text_w(cr, fd, ht->label, ht->x + 32, ht->y + 5.5, ht->w - 38, PANGO_WEIGHT_NORMAL, 0);
+        draw_text_w(cr, fd, ht->label, ht->x + 32, ht->y + 6.0, ht->w - 38, PANGO_WEIGHT_NORMAL, 0);
 
         if (ht->act == MACT_OPEN_LAUNCHER) {
             draw_sep(cr, m->width, ht->y + ht->h + 4, lt);
         }
     }
 
-    if (ease < 0.999) {
+    if (use_group) {
         cairo_pop_group_to_source(cr);
         cairo_paint_with_alpha(cr, ease);
     }
@@ -1919,7 +2223,10 @@ static void on_xdg_surf_configure(void *data, struct xdg_surface *xs, uint32_t s
     xdg_surface_ack_configure(xs, serial);
     if (d->menu.open) {
         d->menu.configured = true;
-        d->menu.anim_start_ms = now_ms();
+        uint64_t t = now_ms();
+        d->menu.anim_start_ms = t;
+        d->menu.last_anim_ms = t;
+        d->menu.open_ms = t;
         menu_render(d);
     }
 }
@@ -1932,6 +2239,7 @@ static void menu_close(Daemon *d) {
     if (!m->open) return;
     m->open = false;
     m->configured = false;
+    m->closing = false;
     m->owner = NULL;
     m->dragging_slider = -1;
     m->hover_idx = -1;
@@ -1943,20 +2251,43 @@ static void menu_close(Daemon *d) {
     d->ptr_on_menu = false;
 }
 
+static void menu_close_animated(Daemon *d) {
+    PopupMenu *m = &d->menu;
+    if (!m->open) return;
+    if (!m->configured || m->closing) {
+        menu_close(d);
+        return;
+    }
+    m->closing = true;
+    m->dragging_slider = -1;
+    m->close_start_ms = now_ms();
+    m->last_anim_ms = m->close_start_ms;
+}
+
 static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
     menu_close(d);
-    if (!d->wm_base || !ov || !ov->layer_surface) return;
+    if (!d->wm_base || !ov || ov->removing || !ov->layer_surface) return;
 
     PopupMenu *m = &d->menu;
     m->owner = ov;
     m->open = true;
     m->configured = false;
+    m->closing = false;
     m->hover_idx = -1;
     m->dragging_slider = -1;
     m->anim_t = 0.0;
-    m->anim_start_ms = now_ms();
+    uint64_t t = now_ms();
+    m->anim_start_ms = t;
+    m->last_anim_ms = t;
+    m->open_ms = t;
+    memset(m->hover_t, 0, sizeof(m->hover_t));
+    m->slider_halo_t[0] = 0.0;
+    m->slider_halo_t[1] = 0.0;
+    m->speed_pill_pos = speed_to_pill_idx(ov->speed);
+    m->speed_pill_tgt = m->speed_pill_pos;
     refresh_effective_theme(d);
     build_menu_layout(m);
+    for (int i = 0; i < m->hit_count; i++) m->active_t[i] = m->hits[i].active ? 1.0 : 0.0;
 
     px = clamp_i(px, 0, ov->surf_w > 1 ? ov->surf_w - 1 : 0);
     py = clamp_i(py, 0, ov->surf_h > 1 ? ov->surf_h - 1 : 0);
@@ -1990,7 +2321,8 @@ static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
 static void menu_apply_slider(Daemon *d, double mx) {
     PopupMenu *m = &d->menu;
     if (!m->open || !m->owner || m->dragging_slider < 0) return;
-    double norm = clamp_d((mx - 18.0) / (double)(MENU_W - 36), 0.0, 1.0);
+    double pad = (double)MENU_PAD + 6.0;
+    double norm = clamp_d((mx - pad) / (double)(MENU_W - (MENU_PAD + 6) * 2), 0.0, 1.0);
     Overlay *ov = m->owner;
     if (m->dragging_slider == 0) {
         overlay_set_scale(ov, 0.15 + norm * (3.5 - 0.15));
@@ -2054,16 +2386,14 @@ static void menu_handle_click(Daemon *d, double mx, double my) {
                 menu_render(d);
                 return;
             case MACT_FLIP:
-                ov->flip_x = !ov->flip_x;
-                ov->need_redraw = true;
-                overlay_commit(ov);
+                overlay_start_flip(ov);
                 schedule_save(d);
                 build_menu_layout(m);
                 menu_render(d);
                 return;
             case MACT_CENTER:
                 overlay_center(ov);
-                menu_close(d);
+                menu_close_animated(d);
                 return;
             case MACT_REPLACE_LOCAL: {
                 char *id = xstrdup(ov->id);
@@ -2086,7 +2416,7 @@ static void menu_handle_click(Daemon *d, double mx, double my) {
             case MACT_REMOVE: {
                 Overlay *rem = ov;
                 menu_close(d);
-                overlay_remove(d, rem);
+                overlay_remove(d, rem, false, -1);
                 return;
             }
             default: break;
@@ -2109,7 +2439,8 @@ static void set_cursor(Daemon *d, const char *name, uint32_t serial) {
 
 static Overlay *overlay_for_surface(Daemon *d, struct wl_surface *s) {
     for (int i = 0; i < d->overlay_count; i++) {
-        if (d->overlays[i]->surface == s) return d->overlays[i];
+        if (d->overlays[i] && !d->overlays[i]->removing && d->overlays[i]->surface == s)
+            return d->overlays[i];
     }
     return NULL;
 }
@@ -2200,7 +2531,7 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
                 }
             }
         } else if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-            menu_close(d);
+            menu_close_animated(d);
         }
         return;
     }
@@ -2301,7 +2632,7 @@ static void overlay_repair_all(Daemon *d, bool force_restack) {
     if (!d || d->all_hidden) return;
     for (int i = 0; i < d->overlay_count; i++) {
         Overlay *ov = d->overlays[i];
-        if (!ov || !ov->visible) continue;
+        if (!ov || ov->removing || !ov->visible) continue;
         clamp_overlay_to_screen(ov);
         if (force_restack || !ov->surface || !ov->layer_surface) {
             overlay_destroy_wl(ov);
@@ -2407,142 +2738,245 @@ static bool ipc_send_existing(const char *sock_path, const char *cmd) {
     return true;
 }
 
-static void daemon_broadcast_state(Daemon *d) {
-    char msg[64];
-    int n = snprintf(msg, sizeof(msg), "CHANGED %d\n", d->idle_paused ? 1 : 0);
+static void ipc_reply(int fd, const char *msg) {
+    if (fd < 0 || !msg) return;
+    size_t len = strlen(msg);
+    (void)write(fd, msg, len);
+    if (len == 0 || msg[len - 1] != '\n') (void)write(fd, "\n", 1);
+}
+
+static void daemon_broadcast_state_except(Daemon *d, int except_fd) {
+    char msg[96];
+    int n = snprintf(msg, sizeof(msg), "CHANGED %llu %d\n",
+                     (unsigned long long)d->config_seq, d->idle_paused ? 1 : 0);
     for (int i = 0; i < d->client_count; i++) {
+        if (d->clients[i] == except_fd) continue;
         (void)write(d->clients[i], msg, (size_t)n);
     }
 }
 
-static void handle_ipc_line(Daemon *d, const char *line) {
-    if (strcmp(line, "SHOW") == 0) {
+static void daemon_broadcast_state(Daemon *d) {
+    daemon_broadcast_state_except(d, -1);
+}
+
+static bool split_trailing_3_pipes(char *s, char **out_name, char **out_src, char **out_pix) {
+    char *p3 = strrchr(s, '|');
+    if (!p3) return false;
+    *p3++ = '\0';
+    char *p2 = strrchr(s, '|');
+    if (!p2) { *out_pix = p3; return true; }
+    *p2++ = '\0';
+    char *p1 = strrchr(s, '|');
+    if (!p1) { *out_src = p2; *out_pix = p3; return true; }
+    *p1++ = '\0';
+    *out_name = p1;
+    *out_src = p2;
+    *out_pix = p3;
+    return true;
+}
+
+static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
+    if (strcmp(line, "PING") == 0) {
+        ipc_reply(reply_fd, "OK\n");
+    } else if (strcmp(line, "SHOW") == 0) {
         overlay_repair_all(d, false);
         sd_tray_ensure_registered(d->tray);
         spawn_launcher(d, NULL, NULL);
+        ipc_reply(reply_fd, "OK\n");
     } else if (strcmp(line, "REPAIR") == 0) {
         overlay_repair_all(d, false);
         sd_tray_ensure_registered(d->tray);
+        ipc_reply(reply_fd, "OK\n");
     } else if (strcmp(line, "QUIT") == 0) {
+        ipc_reply(reply_fd, "OK\n");
         d->running = false;
     } else if (strcmp(line, "RELOAD_SETTINGS") == 0) {
         reload_settings_only(d);
         overlay_repair_all(d, false);
+        ipc_reply(reply_fd, "OK\n");
     } else if (strcmp(line, "PAUSE_ALL") == 0) {
         d->all_paused = !d->all_paused;
         sd_tray_refresh(d->tray);
-        daemon_broadcast_state(d);
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strcmp(line, "HIDE_ALL") == 0) {
         d->all_hidden = !d->all_hidden;
         for (int i = 0; i < d->overlay_count; i++) {
+            if (d->overlays[i]->removing) continue;
             if (d->all_hidden) overlay_destroy_wl(d->overlays[i]);
             else overlay_create_wl(d->overlays[i]);
         }
         sd_tray_refresh(d->tray);
-        daemon_broadcast_state(d);
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strcmp(line, "CENTER_ALL") == 0) {
-        for (int i = 0; i < d->overlay_count; i++) overlay_center(d->overlays[i]);
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (!d->overlays[i]->removing) overlay_center(d->overlays[i]);
+        }
+        ipc_reply(reply_fd, "OK\n");
     } else if (strcmp(line, "CLEAR_ALL") == 0) {
-        while (d->overlay_count > 0) overlay_free(d->overlays[--d->overlay_count]);
-        d->all_hidden = false; d->all_paused = false;
-        schedule_save(d);
+        if (d->menu.open) menu_close(d);
+        d->dragging = false;
+        d->drag_item = NULL;
+        d->ptr_overlay = NULL;
+        for (int i = d->overlay_count - 1; i >= 0; i--) {
+            Overlay *ov = d->overlays[i];
+            if (!ov || ov->removing) continue;
+            if (!ov->surface || !ov->configured || !ov->visible || d->all_hidden) {
+                overlay_finalize_remove(d, ov);
+            } else {
+                ov->removing = true;
+                ov->anim_mode = ANIM_DESPAWN;
+                ov->anim_pending_start = false;
+                ov->anim_start_ms = now_ms();
+                ov->need_redraw = true;
+            }
+        }
+        d->all_hidden = false;
+        d->all_paused = false;
+        save_config(d);
         sd_tray_refresh(d->tray);
-        daemon_broadcast_state(d);
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strncmp(line, "ADD ", 4) == 0) {
-        char buf[1536];
+        char buf[4096];
         snprintf(buf, sizeof(buf), "%s", line + 4);
         char *p_path = buf;
-        char *p_name = strchr(p_path, '|');
-        char *p_src = NULL, *p_pix = NULL;
-        if (p_name) { *p_name++ = '\0'; p_src = strchr(p_name, '|'); }
-        if (p_src)  { *p_src++ = '\0';  p_pix = strchr(p_src, '|'); }
-        if (p_pix)  { *p_pix++ = '\0'; }
-        Overlay *ov = overlay_add(d, p_path, p_name, p_src, p_pix && atoi(p_pix) != 0, NULL);
+        char *p_name = NULL, *p_src = NULL, *p_pix = NULL;
+        if (!split_trailing_3_pipes(p_path, &p_name, &p_src, &p_pix)) {
+            /* Legacy fallback without trailing pipes */
+            p_name = NULL; p_src = NULL; p_pix = NULL;
+        }
+        if (!p_path[0] || access(p_path, R_OK) != 0) {
+            ipc_reply(reply_fd, "ERR missing_file\n");
+            return;
+        }
+        char err[160] = {0};
+        Overlay *ov = overlay_add(d, p_path, p_name, p_src, p_pix && atoi(p_pix) != 0,
+                                  NULL, true, err, sizeof(err));
         if (ov) {
+            if (d->all_hidden) d->all_hidden = false;
             overlay_create_wl(ov);
-            schedule_save(d);
+            save_config(d);
             sd_tray_refresh(d->tray);
-            daemon_broadcast_state(d);
+            char okmsg[128];
+            snprintf(okmsg, sizeof(okmsg), "OK %s\n", ov->id);
+            ipc_reply(reply_fd, okmsg);
+            daemon_broadcast_state_except(d, reply_fd);
+        } else {
+            char emsg[200];
+            snprintf(emsg, sizeof(emsg), "ERR %s\n", err[0] ? err : "invalid_file");
+            ipc_reply(reply_fd, emsg);
         }
     } else if (strncmp(line, "REPLACE ", 8) == 0) {
-        char buf[1536];
+        char buf[4096];
         snprintf(buf, sizeof(buf), "%s", line + 8);
         char *p_id = buf;
         char *p_path = strchr(p_id, '|');
-        if (!p_path) return;
+        if (!p_path) { ipc_reply(reply_fd, "ERR bad_args\n"); return; }
         *p_path++ = '\0';
-        char *p_name = strchr(p_path, '|');
-        char *p_src = NULL, *p_pix = NULL;
-        if (p_name) { *p_name++ = '\0'; p_src = strchr(p_name, '|'); }
-        if (p_src)  { *p_src++ = '\0';  p_pix = strchr(p_src, '|'); }
-        if (p_pix)  { *p_pix++ = '\0'; }
+        char *p_name = NULL, *p_src = NULL, *p_pix = NULL;
+        split_trailing_3_pipes(p_path, &p_name, &p_src, &p_pix);
         Overlay *ov = overlay_find(d, p_id);
-        if (ov) {
-            char err[160] = {0};
-            StreamAnim *sa = stream_anim_open(p_path, 560, err, sizeof(err));
-            if (sa) {
-                stream_anim_free(ov->anim);
-                ov->anim = sa;
-                free(ov->path); ov->path = xstrdup(p_path);
-                if (p_name && p_name[0]) { free(ov->name); ov->name = xstrdup(p_name); }
-                if (p_src && p_src[0])   { free(ov->source); ov->source = xstrdup(p_src); }
-                if (p_pix) ov->pixel_art = (atoi(p_pix) != 0);
-                ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
-                ov->surf_h = clamp_i((int)lround((double)stream_anim_height(sa) * ov->scale), 24, 2400);
-                ov->need_redraw = true;
-                overlay_commit(ov);
-                schedule_save(d);
-                daemon_broadcast_state(d);
-            }
+        if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+        if (!p_path[0] || access(p_path, R_OK) != 0) { ipc_reply(reply_fd, "ERR missing_file\n"); return; }
+        char err[160] = {0};
+        StreamAnim *sa = stream_anim_open(p_path, 560, err, sizeof(err));
+        if (!sa) {
+            char emsg[200];
+            snprintf(emsg, sizeof(emsg), "ERR %s\n", err[0] ? err : "invalid_file");
+            ipc_reply(reply_fd, emsg);
+            return;
         }
+        stream_anim_free(ov->anim);
+        ov->anim = sa;
+        free(ov->path); ov->path = xstrdup(p_path);
+        if (p_name && p_name[0]) { free(ov->name); ov->name = xstrdup(p_name); }
+        if (p_src && p_src[0])   { free(ov->source); ov->source = xstrdup(p_src); }
+        if (p_pix) ov->pixel_art = (atoi(p_pix) != 0);
+        ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
+        ov->surf_h = clamp_i((int)lround((double)stream_anim_height(sa) * ov->scale), 24, 2400);
+        ov->anim_mode = ANIM_REPLACE_IN;
+        ov->anim_pending_start = false;
+        ov->anim_start_ms = now_ms();
+        ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(sa) / ov->speed);
+        ov->need_redraw = true;
+        overlay_commit(ov);
+        save_config(d);
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strncmp(line, "REMOVE ", 7) == 0) {
         Overlay *ov = overlay_find(d, line + 7);
-        if (ov) overlay_remove(d, ov);
+        if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+        overlay_remove(d, ov, false, reply_fd);
+        ipc_reply(reply_fd, "OK\n");
+    } else if (strncmp(line, "FLIP ", 5) == 0) {
+        Overlay *ov = overlay_find(d, line + 5);
+        if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+        overlay_start_flip(ov);
+        save_config(d);
+        ipc_reply(reply_fd, "OK\n");
+        daemon_broadcast_state_except(d, reply_fd);
     } else if (strncmp(line, "PAUSE ", 6) == 0) {
         char id[96] = {0}; int v = 0;
         if (sscanf(line + 6, "%95s %d", id, &v) == 2) {
             Overlay *ov = overlay_find(d, id);
-            if (ov) { ov->paused = (v != 0); schedule_save(d); daemon_broadcast_state(d); }
-        }
+            if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            ov->paused = (v != 0);
+            if (!ov->paused) ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(ov->anim) / ov->speed);
+            save_config(d);
+            ipc_reply(reply_fd, "OK\n");
+            daemon_broadcast_state_except(d, reply_fd);
+        } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "LOCK ", 5) == 0) {
         char id[96] = {0}; int v = 0;
         if (sscanf(line + 5, "%95s %d", id, &v) == 2) {
             Overlay *ov = overlay_find(d, id);
-            if (ov) { ov->locked = (v != 0); schedule_save(d); daemon_broadcast_state(d); }
-        }
+            if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            ov->locked = (v != 0);
+            save_config(d);
+            ipc_reply(reply_fd, "OK\n");
+            daemon_broadcast_state_except(d, reply_fd);
+        } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "VISIBLE ", 8) == 0) {
         char id[96] = {0}; int v = 0;
         if (sscanf(line + 8, "%95s %d", id, &v) == 2) {
             Overlay *ov = overlay_find(d, id);
-            if (ov) {
-                ov->visible = (v != 0);
-                if (ov->visible) overlay_create_wl(ov);
-                else overlay_destroy_wl(ov);
-                schedule_save(d);
-                daemon_broadcast_state(d);
-            }
-        }
+            if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            ov->visible = (v != 0);
+            if (ov->visible) overlay_create_wl(ov);
+            else overlay_destroy_wl(ov);
+            save_config(d);
+            ipc_reply(reply_fd, "OK\n");
+            daemon_broadcast_state_except(d, reply_fd);
+        } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "SCALE ", 6) == 0) {
         char id[96] = {0}; double v = 1.0;
         if (sscanf(line + 6, "%95s %lf", id, &v) == 2) {
             Overlay *ov = overlay_find(d, id);
-            if (ov) overlay_set_scale(ov, v);
-        }
+            if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            overlay_set_scale(ov, v);
+            ipc_reply(reply_fd, "OK\n");
+        } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "CENTER ", 7) == 0) {
         Overlay *ov = overlay_find(d, line + 7);
-        if (ov) overlay_center(ov);
+        if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+        overlay_center(ov);
+        ipc_reply(reply_fd, "OK\n");
+    } else {
+        ipc_reply(reply_fd, "ERR unknown_cmd\n");
     }
 }
 
 /* ---- Tray Callbacks ---- */
 static void tray_open_cb(void *c) { overlay_repair_all((Daemon *)c, false); spawn_launcher((Daemon *)c, NULL, NULL); }
-static void tray_pause_cb(void *c) { handle_ipc_line((Daemon *)c, "PAUSE_ALL"); }
-static void tray_hide_cb(void *c)  { handle_ipc_line((Daemon *)c, "HIDE_ALL"); }
-static void tray_center_cb(void *c){ handle_ipc_line((Daemon *)c, "CENTER_ALL"); }
+static void tray_pause_cb(void *c) { handle_ipc_line((Daemon *)c, "PAUSE_ALL", -1); }
+static void tray_hide_cb(void *c)  { handle_ipc_line((Daemon *)c, "HIDE_ALL", -1); }
+static void tray_center_cb(void *c){ handle_ipc_line((Daemon *)c, "CENTER_ALL", -1); }
 static void tray_quit_cb(void *c)  { ((Daemon *)c)->running = false; }
 static bool tray_get_paused(void *c) { return ((Daemon *)c)->all_paused; }
 static bool tray_get_hidden(void *c) { return ((Daemon *)c)->all_hidden; }
-static int  tray_get_count(void *c)  { return ((Daemon *)c)->overlay_count; }
+static int  tray_get_count(void *c)  { return overlay_active_count((Daemon *)c); }
 static int  tray_get_lang(void *c)   { return (int)((Daemon *)c)->settings.lang; }
 
 static volatile sig_atomic_t g_stop_sig = 0;
@@ -2625,7 +3059,7 @@ int main(int argc, char **argv) {
     d.hypr_ev_fd = hypr_open_event_socket();
     update_idle_state(&d);
     if (opt_add && opt_add[0]) {
-        overlay_add(&d, opt_add, NULL, "local", false, NULL);
+        overlay_add(&d, opt_add, NULL, "local", false, NULL, true, NULL, 0);
         save_config(&d);
     }
     for (int i = 0; i < d.overlay_count; i++) overlay_create_wl(d.overlays[i]);
@@ -2695,12 +3129,23 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Smooth entrance animation for right-click mini panel (ONLY after xdg_surface.configure!) */
-        if (d.menu.open && d.menu.configured && d.menu.anim_t < 1.0) {
-            double p = (double)(tnow - d.menu.anim_start_ms) / 140.0;
-            d.menu.anim_t = clamp_d(p, 0.0, 1.0);
-            menu_render(&d);
-            if (d.menu.anim_t < 1.0 && 16 < timeout_ms) timeout_ms = 16;
+        /* Smooth animations for right-click mini panel (ONLY after xdg_surface.configure!) */
+        if (d.menu.open && d.menu.configured) {
+            bool more = menu_step_animations(&d, tnow);
+            if (d.menu.closing && !more) {
+                menu_close(&d);
+            } else {
+                bool playing_dot = (d.menu.owner && !d.menu.owner->paused &&
+                                    !d.all_paused && !d.idle_paused && !d.menu.owner->locked);
+                if (more) {
+                    menu_render(&d);
+                    if (16 < timeout_ms) timeout_ms = 16;
+                } else if (playing_dot) {
+                    /* Gentle ~20 FPS breathing dot only while menu is open & GIF is playing */
+                    menu_render(&d);
+                    if (50 < timeout_ms) timeout_ms = 50;
+                }
+            }
         }
 
         /* Periodic healthcheck: auto-recover lost overlay surfaces & ensure tray stays registered! */
@@ -2716,7 +3161,7 @@ int main(int argc, char **argv) {
             if (!d.all_hidden) {
                 for (int i = 0; i < d.overlay_count; i++) {
                     Overlay *ov = d.overlays[i];
-                    if (!ov->visible) continue;
+                    if (ov->removing || !ov->visible) continue;
                     if (!ov->surface || !ov->layer_surface) {
                         overlay_create_wl(ov);
                     } else if (!ov->configured && tnow - ov->configured_wait_ms > 3000) {
@@ -2740,6 +3185,7 @@ int main(int argc, char **argv) {
         }
         for (int i = 0; i < d.overlay_count; i++) {
             Overlay *ov = d.overlays[i];
+            if (ov->removing) continue;
             if (ov->recreate_at_ms > 0) {
                 if (tnow >= ov->recreate_at_ms) {
                     ov->recreate_at_ms = 0;
@@ -2754,23 +3200,47 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Advance frames due */
-        for (int i = 0; i < d.overlay_count; i++) {
+        /* Drive overlay animations (spawn / despawn / replace / 3D flip) & GIF frames */
+        for (int i = d.overlay_count - 1; i >= 0; i--) {
             Overlay *ov = d.overlays[i];
-            if (!ov->visible || d.all_hidden || ov->paused || d.all_paused || d.idle_paused || !stream_anim_is_animated(ov->anim))
-                continue;
-            if (tnow >= ov->next_frame_ms) {
-                if (stream_anim_step(ov->anim)) {
-                    ov->need_redraw = true;
-                    overlay_commit(ov);
+            if (!ov) continue;
+
+            if (ov->removing && ov->anim_mode == ANIM_DESPAWN) {
+                double p = (double)(tnow - ov->anim_start_ms) / 190.0;
+                if (p >= 1.0) {
+                    overlay_finalize_remove(&d, ov);
+                    continue;
                 }
-                uint32_t dms = stream_anim_delay_ms(ov->anim);
-                double spd = clamp_d(ov->speed, 0.25, 3.0);
-                uint64_t step = (uint64_t)clamp_d((double)dms / spd, 20.0, 5000.0);
-                ov->next_frame_ms = tnow + step;
+                ov->need_redraw = true;
+                overlay_commit(ov);
+                if (16 < timeout_ms) timeout_ms = 16;
+                continue;
             }
-            int remain = (int)(ov->next_frame_ms - tnow);
-            if (remain < timeout_ms) timeout_ms = remain;
+
+            if (!ov->visible || d.all_hidden) continue;
+
+            bool anim_active = (ov->anim_mode != ANIM_NONE || ov->flip_anim_active);
+            bool frame_due = false;
+            if (!ov->paused && !d.all_paused && !d.idle_paused && stream_anim_is_animated(ov->anim)) {
+                if (tnow >= ov->next_frame_ms) {
+                    if (stream_anim_step(ov->anim)) frame_due = true;
+                    uint32_t dms = stream_anim_delay_ms(ov->anim);
+                    double spd = clamp_d(ov->speed, 0.25, 3.0);
+                    uint64_t step = (uint64_t)clamp_d((double)dms / spd, 20.0, 5000.0);
+                    ov->next_frame_ms = tnow + step;
+                }
+                int remain = (int)(ov->next_frame_ms - tnow);
+                if (remain < timeout_ms) timeout_ms = remain;
+            }
+
+            if (anim_active && !ov->anim_pending_start) {
+                ov->need_redraw = true;
+                overlay_commit(ov);
+                if (16 < timeout_ms) timeout_ms = 16;
+            } else if (frame_due) {
+                ov->need_redraw = true;
+                overlay_commit(ov);
+            }
         }
 
         if (d.dirty_save) {
@@ -2782,6 +3252,9 @@ int main(int argc, char **argv) {
         }
         if (timeout_ms < 5) timeout_ms = 5;
 
+        while (wl_display_prepare_read(d.display) != 0) {
+            if (wl_display_dispatch_pending(d.display) < 0) break;
+        }
         wl_display_flush(d.display);
 
         struct pollfd fds[4 + MAX_CLIENTS];
@@ -2801,12 +3274,17 @@ int main(int argc, char **argv) {
 
         int pr = poll(fds, (nfds_t)nfds, timeout_ms);
         if (pr < 0) {
+            wl_display_cancel_read(d.display);
             if (errno == EINTR) continue;
             break;
         }
 
-        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-            if (wl_display_dispatch(d.display) < 0) break;
+        if (fds[0].revents & POLLIN) {
+            if (wl_display_read_events(d.display) < 0) break;
+            if (wl_display_dispatch_pending(d.display) < 0) break;
+        } else {
+            wl_display_cancel_read(d.display);
+            if (fds[0].revents & (POLLHUP | POLLERR)) break;
         }
         if (tray_idx >= 0 && (fds[tray_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             sd_tray_process(d.tray);
@@ -2814,6 +3292,7 @@ int main(int argc, char **argv) {
         if (hypr_idx >= 0 && (fds[hypr_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             hypr_process_events(&d);
         }
+        int prev_clients = d.client_count;
         if (listen_idx >= 0 && (fds[listen_idx].revents & POLLIN)) {
             int cfd = accept4(d.listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (cfd >= 0) {
@@ -2825,11 +3304,14 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        for (int i = d.client_count - 1; i >= 0; i--) {
+        for (int i = prev_clients - 1; i >= 0; i--) {
             int idx = cli_base + i;
             if (!(fds[idx].revents & (POLLIN | POLLHUP | POLLERR))) continue;
             char tmp[1024];
             ssize_t n = read(d.clients[i], tmp, sizeof(tmp));
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                continue;
+            }
             if (n <= 0) {
                 close(d.clients[i]);
                 for (int j = i; j + 1 < d.client_count; j++) {
@@ -2843,7 +3325,7 @@ int main(int argc, char **argv) {
             for (ssize_t k = 0; k < n; k++) {
                 if (tmp[k] == '\n') {
                     d.client_buf[i][d.client_len[i]] = '\0';
-                    if (d.client_len[i] > 0) handle_ipc_line(&d, d.client_buf[i]);
+                    if (d.client_len[i] > 0) handle_ipc_line(&d, d.client_buf[i], d.clients[i]);
                     d.client_len[i] = 0;
                 } else if (d.client_len[i] + 1 < sizeof(d.client_buf[i])) {
                     d.client_buf[i][d.client_len[i]++] = tmp[k];

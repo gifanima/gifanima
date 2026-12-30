@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.8.2";
-static const wchar_t *APP_VERSION_W = L"2.8.2";
+static const char *APP_VERSION_STR = "2.9.0";
+static const wchar_t *APP_VERSION_W = L"2.9.0";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -173,6 +173,14 @@ static const UINT_PTR TIMER_TOAST     = 9003;
 static const UINT_PTR TIMER_ZORDER    = 9004;
 static const UINT_PTR TIMER_UI_ANIM   = 9005;
 static const UINT_PTR TIMER_CTX_ANIM  = 9006;
+static const UINT_PTR TIMER_OV_ANIM   = 2;
+
+enum OverlayAnimMode {
+    OV_ANIM_NONE = 0,
+    OV_ANIM_SPAWN,
+    OV_ANIM_DESPAWN,
+    OV_ANIM_REPLACE_IN
+};
 
 static const wchar_t *CLS_OVERLAY  = L"gifanima_overlay_wnd";
 static const wchar_t *CLS_LAUNCHER = L"gifanima_launcher_wnd";
@@ -799,6 +807,17 @@ struct OverlayItem {
     bool visible = true;
     bool flip_x = false;
 
+    /* Refined visual animations */
+    OverlayAnimMode anim_mode = OV_ANIM_NONE;
+    ULONGLONG anim_start_ms = 0;
+    bool removing = false;
+    double despawn_tilt_dir = 1.0;
+    bool flip_anim_active = false;
+    ULONGLONG flip_start_ms = 0;
+    double flip_from_sx = 1.0;
+    double flip_to_sx = -1.0;
+    UINT_PTR anim_timer_id = 0;
+
     std::unique_ptr<GifAsset> asset;
     std::unique_ptr<ThumbStrip> thumb;
     bool thumb_loading = false;
@@ -899,12 +918,21 @@ struct CtxHit {
 struct CtxMenuState {
     HWND hwnd = nullptr;
     std::string overlay_id;
-    int width = 246;
-    int height = 352;
+    int width = 258;
+    int height = 368;
     int hover_idx = -1;
     int drag_slider = -1; // 0 = scale, 1 = opacity
+    bool closing = false;
     double anim_t = 1.0;
-    DWORD anim_start_ms = 0;
+    ULONGLONG anim_start_ms = 0;
+    ULONGLONG close_start_ms = 0;
+    ULONGLONG last_anim_ms = 0;
+    ULONGLONG open_ms = 0;
+    std::vector<double> hover_t;
+    std::vector<double> active_t;
+    double slider_halo_t[2] = {0.0, 0.0};
+    double speed_pill_pos = 1.0;
+    double speed_pill_tgt = 1.0;
     std::vector<CtxHit> hits;
 };
 
@@ -986,6 +1014,7 @@ struct App {
     uint64_t seq = 1;
 
     std::vector<std::unique_ptr<OverlayItem>> overlays;
+    std::vector<std::unique_ptr<OverlayItem>> despawning;
     std::vector<std::unique_ptr<LibraryItem>> library;
     std::atomic<uint64_t> lib_gen{1};
     bool library_loaded = false;
@@ -1481,7 +1510,11 @@ static void clear_pending_preview_jobs() {
 
 static bool copy_to_library(const std::wstring &src, const std::wstring &pref_name, std::wstring &out_dest) {
     if (!is_animated_gif_file(src)) return false;
-    if (src.find(G.library_dir) == 0) { out_dest = src; return true; }
+    bool inside_lib = (src.size() == G.library_dir.size() && _wcsicmp(src.c_str(), G.library_dir.c_str()) == 0) ||
+                      (src.size() > G.library_dir.size() &&
+                       _wcsnicmp(src.c_str(), G.library_dir.c_str(), G.library_dir.size()) == 0 &&
+                       (src[G.library_dir.size()] == L'\\' || src[G.library_dir.size()] == L'/'));
+    if (inside_lib) { out_dest = src; return true; }
     std::wstring clean = sanitize_filename_w(pref_name.empty() ? basename_w(src) : pref_name);
     if (!is_gif_path(clean)) clean += L".gif";
     std::wstring dst = G.library_dir + L"\\" + clean;
@@ -1496,8 +1529,38 @@ static bool copy_to_library(const std::wstring &src, const std::wstring &pref_na
 }
 
 static OverlayItem *find_overlay(const std::string &id) {
-    for (auto &o : G.overlays) if (o->id == id) return o.get();
+    for (auto &o : G.overlays) if (!o->removing && o->id == id) return o.get();
     return nullptr;
+}
+
+static void start_overlay_anim_timer(OverlayItem *ov) {
+    if (!ov || !ov->hwnd) return;
+    if (!ov->anim_timer_id) {
+        ov->anim_timer_id = SetTimer(ov->hwnd, TIMER_OV_ANIM, 16, nullptr);
+    }
+}
+
+static void stop_overlay_anim_timer(OverlayItem *ov) {
+    if (!ov || !ov->hwnd || !ov->anim_timer_id) return;
+    KillTimer(ov->hwnd, TIMER_OV_ANIM);
+    ov->anim_timer_id = 0;
+}
+
+static void start_overlay_flip(OverlayItem *ov) {
+    if (!ov || ov->removing) return;
+    double cur_sx = ov->flip_x ? -1.0 : 1.0;
+    if (ov->flip_anim_active) {
+        double p = std::clamp((double)(GetTickCount64() - ov->flip_start_ms) / 220.0, 0.0, 1.0);
+        double e = p < 0.5 ? 4.0 * p * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 3.0) / 2.0;
+        cur_sx = ov->flip_from_sx + (ov->flip_to_sx - ov->flip_from_sx) * e;
+    }
+    ov->flip_x = !ov->flip_x;
+    ov->flip_from_sx = cur_sx;
+    ov->flip_to_sx = ov->flip_x ? -1.0 : 1.0;
+    ov->flip_start_ms = GetTickCount64();
+    ov->flip_anim_active = true;
+    render_overlay(ov, false);
+    start_overlay_anim_timer(ov);
 }
 
 static void overlay_compute_size(OverlayItem *ov) {
@@ -1528,6 +1591,11 @@ static OverlayItem *add_overlay(const std::wstring &path, const std::wstring &na
     ov->speed   = std::clamp(G.settings.default_speed, 0.25, 3.0);
     ov->locked  = G.settings.lock_new_gifs;
     ov->visible = true;
+    ov->despawn_tilt_dir = (G.seq & 1) ? 1.0 : -1.0;
+    if (fixed_id.empty()) {
+        ov->anim_mode = OV_ANIM_SPAWN;
+        ov->anim_start_ms = GetTickCount64();
+    }
     ov->asset   = std::move(asset);
     overlay_compute_size(ov.get());
 
@@ -1546,6 +1614,7 @@ static void destroy_overlay_wnd(OverlayItem *ov) {
     if (!ov) return;
     if (ov->hwnd) {
         if (ov->timer_id) { KillTimer(ov->hwnd, ov->timer_id); ov->timer_id = 0; }
+        if (ov->anim_timer_id) { KillTimer(ov->hwnd, TIMER_OV_ANIM); ov->anim_timer_id = 0; }
         DestroyWindow(ov->hwnd);
         ov->hwnd = nullptr;
     }
@@ -1553,12 +1622,23 @@ static void destroy_overlay_wnd(OverlayItem *ov) {
     ov->thumb.reset();
 }
 
-static void remove_overlay(const std::string &id) {
+static void remove_overlay(const std::string &id, bool immediate = false) {
     for (auto it = G.overlays.begin(); it != G.overlays.end(); ++it) {
         if ((*it)->id == id) {
-            destroy_overlay_wnd(it->get());
+            if (G.ctx_menu.hwnd && G.ctx_menu.overlay_id == id) DestroyWindow(G.ctx_menu.hwnd);
+            std::unique_ptr<OverlayItem> doomed = std::move(*it);
             G.overlays.erase(it);
-            schedule_save();
+            if (!immediate && doomed->hwnd && doomed->visible && !G.all_hidden && IsWindowVisible(doomed->hwnd)) {
+                doomed->removing = true;
+                doomed->anim_mode = OV_ANIM_DESPAWN;
+                doomed->anim_start_ms = GetTickCount64();
+                OverlayItem *raw = doomed.get();
+                G.despawning.push_back(std::move(doomed));
+                start_overlay_anim_timer(raw);
+            } else {
+                destroy_overlay_wnd(doomed.get());
+            }
+            save_config();
             if (G.overlays.empty() && G.launcher && IsWindowVisible(G.launcher)) {
                 ensure_mascot_loaded();
             }
@@ -1582,16 +1662,108 @@ static void replace_overlay_file(OverlayItem *ov, const std::wstring &path,
     ov->path = path;
     ov->name = name.empty() ? pretty_name_from_path(path) : name;
     ov->source = src;
+    ov->anim_mode = OV_ANIM_REPLACE_IN;
+    ov->anim_start_ms = GetTickCount64();
     overlay_compute_size(ov);
     render_overlay(ov, true);
     schedule_overlay_timer(ov);
+    start_overlay_anim_timer(ov);
     if (G.launcher && IsWindowVisible(G.launcher) && G.tab == TAB_ACTIVE) request_active_thumb(ov);
-    schedule_save();
+    save_config();
     refresh_cardview();
     show_toast(TW(STR_TOAST_REPLACED));
 }
 
-// ---- Render Layered Per-Pixel Alpha Overlay ----
+// ---- Render Layered Per-Pixel Alpha Overlay (with refined spawn/despawn/flip/replace animations) ----
+static void draw_overlay_frame_gdiplus(Graphics &g, OverlayItem *ov, int w, int h,
+                                       double &out_alpha_mul) {
+    g.SetCompositingMode(CompositingModeSourceOver);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetInterpolationMode(InterpolationModeBilinear);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+
+    ULONGLONG tnow = GetTickCount64();
+    double anim_scale = 1.0;
+    double anim_alpha = 1.0;
+    double anim_dy = 0.0;
+    double anim_rot_deg = 0.0;
+    double ripple_p = -1.0;
+    double ripple_strength = 0.0;
+
+    if (ov->anim_mode == OV_ANIM_SPAWN) {
+        double p = std::clamp((double)(tnow - ov->anim_start_ms) / 280.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->anim_mode = OV_ANIM_NONE;
+        } else {
+            double c1 = 1.48, c3 = c1 + 1.0;
+            double e = 1.0 + c3 * std::pow(p - 1.0, 3.0) + c1 * std::pow(p - 1.0, 2.0);
+            anim_scale = 0.42 + (1.0 - 0.42) * e;
+            anim_alpha = std::clamp(p * 1.8, 0.0, 1.0);
+            ripple_p = p;
+            ripple_strength = 0.36;
+        }
+    } else if (ov->anim_mode == OV_ANIM_DESPAWN) {
+        double p = std::clamp((double)(tnow - ov->anim_start_ms) / 190.0, 0.0, 1.0);
+        double e = p * p * p;
+        anim_scale = 1.0 - 0.70 * e;
+        anim_dy = -16.0 * e;
+        anim_rot_deg = (0.10 * 180.0 / 3.14159265358979323846) * ov->despawn_tilt_dir * e;
+        anim_alpha = std::clamp((1.0 - p) * (1.0 - p * 0.25), 0.0, 1.0);
+    } else if (ov->anim_mode == OV_ANIM_REPLACE_IN) {
+        double p = std::clamp((double)(tnow - ov->anim_start_ms) / 260.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->anim_mode = OV_ANIM_NONE;
+        } else {
+            double c1 = 1.15, c3 = c1 + 1.0;
+            double e = 1.0 + c3 * std::pow(p - 1.0, 3.0) + c1 * std::pow(p - 1.0, 2.0);
+            anim_scale = 0.78 + (1.0 - 0.78) * e;
+            anim_alpha = std::clamp(0.35 + 0.65 * p, 0.0, 1.0);
+            ripple_p = p;
+            ripple_strength = 0.42;
+        }
+    }
+
+    double flip_sx = ov->flip_x ? -1.0 : 1.0;
+    double flip_sy = 1.0;
+    if (ov->flip_anim_active) {
+        double p = std::clamp((double)(tnow - ov->flip_start_ms) / 220.0, 0.0, 1.0);
+        if (p >= 1.0) {
+            ov->flip_anim_active = false;
+        } else {
+            double e = p < 0.5 ? 4.0 * p * p * p : 1.0 - std::pow(-2.0 * p + 2.0, 3.0) / 2.0;
+            flip_sx = ov->flip_from_sx + (ov->flip_to_sx - ov->flip_from_sx) * e;
+            flip_sy = 1.0 - 0.06 * std::sin(p * 3.14159265358979323846);
+        }
+    }
+
+    out_alpha_mul = anim_alpha;
+
+    if (ripple_p >= 0.0 && ripple_p < 1.0) {
+        REAL max_r = (REAL)std::min(w, h) * 0.47f;
+        double rp_ease = 1.0 - std::pow(1.0 - ripple_p, 2.5);
+        REAL rr = max_r * (REAL)(0.28 + 0.72 * rp_ease);
+        BYTE ra = (BYTE)std::clamp((int)std::lround(ripple_strength * (1.0 - ripple_p) * 255.0), 0, 255);
+        Color rc = g_is_light ? Color(ra, 232, 93, 159) : Color(ra, 255, 118, 184);
+        Pen rpen(rc, (REAL)(2.0 * (1.0 - ripple_p) + 0.8));
+        if (ov->anim_mode == OV_ANIM_REPLACE_IN) {
+            SolidBrush gb(Color((BYTE)(ra / 3), 255, 118, 184));
+            g.FillEllipse(&gb, (REAL)w * 0.5f - rr, (REAL)h * 0.5f - rr, rr * 2.0f, rr * 2.0f);
+        }
+        g.DrawEllipse(&rpen, (REAL)w * 0.5f - rr, (REAL)h * 0.5f - rr, rr * 2.0f, rr * 2.0f);
+    }
+
+    double draw_sx = anim_scale * flip_sx;
+    double draw_sy = anim_scale * flip_sy;
+    if (std::fabs(draw_sx) > 0.015 && std::fabs(draw_sy) > 0.015 && anim_alpha > 0.01) {
+        GraphicsState st = g.Save();
+        g.TranslateTransform((REAL)w * 0.5f, (REAL)h * 0.5f + (REAL)anim_dy);
+        if (std::fabs(anim_rot_deg) > 0.05) g.RotateTransform((REAL)anim_rot_deg);
+        g.ScaleTransform((REAL)draw_sx, (REAL)draw_sy);
+        g.DrawImage(ov->asset->img.get(), RectF(-(REAL)w * 0.5f, -(REAL)h * 0.5f, (REAL)w, (REAL)h));
+        g.Restore(st);
+    }
+}
+
 static void render_overlay(OverlayItem *ov, bool update_zorder) {
     if (!ov || !ov->hwnd || !ov->asset || !ov->asset->img) return;
     if (!ov->visible || G.all_hidden) {
@@ -1609,38 +1781,28 @@ static void render_overlay(OverlayItem *ov, bool update_zorder) {
         return;
     }
 
+    double alpha_mul = 1.0;
     memset(ov->buf_bits, 0, (size_t)w * (size_t)h * 4);
     {
         Graphics g(ov->buf_dc);
-        g.SetCompositingMode(CompositingModeSourceOver);
-        g.SetInterpolationMode(InterpolationModeBilinear);
-        g.SetPixelOffsetMode(PixelOffsetModeHalf);
-        if (ov->flip_x) {
-            g.TranslateTransform((REAL)w, 0.0f);
-            g.ScaleTransform(-1.0f, 1.0f);
-        }
-        g.DrawImage(ov->asset->img.get(), Rect(0, 0, w, h));
+        draw_overlay_frame_gdiplus(g, ov, w, h, alpha_mul);
     }
 
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;
-    bf.SourceConstantAlpha = (BYTE)std::clamp((int)std::lround(ov->opacity * 255.0), 38, 255);
+    bf.SourceConstantAlpha = (BYTE)std::clamp((int)std::lround(ov->opacity * alpha_mul * 255.0), 0, 255);
     bf.AlphaFormat = AC_SRC_ALPHA;
 
     POINT ptSrc{0, 0};
     POINT ptDst{ov->x, ov->y};
     SIZE  sz{w, h};
     if (!UpdateLayeredWindow(ov->hwnd, hdcScreen, &ptDst, &sz, ov->buf_dc, &ptSrc, 0, &bf, ULW_ALPHA)) {
-        // Retry once after reallocating DIB in case display surface changed
         ov->free_dib();
         if (ov->ensure_dib(hdcScreen, w, h)) {
             memset(ov->buf_bits, 0, (size_t)w * (size_t)h * 4);
             Graphics g2(ov->buf_dc);
-            g2.SetCompositingMode(CompositingModeSourceOver);
-            g2.SetInterpolationMode(InterpolationModeBilinear);
-            g2.SetPixelOffsetMode(PixelOffsetModeHalf);
-            if (ov->flip_x) { g2.TranslateTransform((REAL)w, 0.0f); g2.ScaleTransform(-1.0f, 1.0f); }
-            g2.DrawImage(ov->asset->img.get(), Rect(0, 0, w, h));
+            draw_overlay_frame_gdiplus(g2, ov, w, h, alpha_mul);
+            bf.SourceConstantAlpha = (BYTE)std::clamp((int)std::lround(ov->opacity * alpha_mul * 255.0), 0, 255);
             UpdateLayeredWindow(ov->hwnd, hdcScreen, &ptDst, &sz, ov->buf_dc, &ptSrc, 0, &bf, ULW_ALPHA);
         }
     }
@@ -1654,7 +1816,7 @@ static void render_overlay(OverlayItem *ov, bool update_zorder) {
 static void schedule_overlay_timer(OverlayItem *ov) {
     if (!ov || !ov->hwnd) return;
     if (ov->timer_id) { KillTimer(ov->hwnd, ov->timer_id); ov->timer_id = 0; }
-    if (!ov->visible || G.all_hidden || ov->paused || G.all_paused || G.idle_paused || !ov->asset || ov->asset->frame_count < 2)
+    if (ov->removing || !ov->visible || G.all_hidden || ov->paused || G.all_paused || G.idle_paused || !ov->asset || ov->asset->frame_count < 2)
         return;
     double spd = std::clamp(ov->speed, 0.25, 3.0);
     UINT delay = (UINT)std::clamp((double)ov->asset->current_delay() / spd, 20.0, 5000.0);
@@ -1669,9 +1831,10 @@ static void center_overlay(OverlayItem *ov) {
     schedule_save();
 }
 
-// ---- Persistence ----
+// ---- Atomic Persistence ----
 static void save_config() {
-    FILE *fp = _wfopen(G.config_path.c_str(), L"wb");
+    std::wstring tmp_path = G.config_path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    FILE *fp = _wfopen(tmp_path.c_str(), L"wb");
     if (!fp) return;
     std::ostringstream o;
     o << "{\n  \"settings\": {\n"
@@ -1690,9 +1853,11 @@ static void save_config() {
       << "    \"theme\": "           << (int)G.settings.theme << ",\n"
       << "    \"lang\": "            << json_escape(g_lang_codes[G.settings.lang]) << "\n"
       << "  },\n  \"overlays\": [";
+    size_t written = 0;
     for (size_t i = 0; i < G.overlays.size(); i++) {
         auto &ov = G.overlays[i];
-        o << (i > 0 ? ",\n" : "\n") << "    {\n"
+        if (!ov || ov->removing) continue;
+        o << (written > 0 ? ",\n" : "\n") << "    {\n"
           << "      \"id\": "      << json_escape(ov->id) << ",\n"
           << "      \"name\": "    << json_escape(wide_to_utf8(ov->name)) << ",\n"
           << "      \"path\": "    << json_escape(wide_to_utf8(ov->path)) << ",\n"
@@ -1707,11 +1872,22 @@ static void save_config() {
           << "      \"visible\": " << (ov->visible ? "true" : "false") << ",\n"
           << "      \"flip_x\": "  << (ov->flip_x ? "true" : "false") << "\n"
           << "    }";
+        written++;
     }
-    o << (G.overlays.empty() ? "]\n}\n" : "\n  ]\n}\n");
+    o << (written == 0 ? "]\n}\n" : "\n  ]\n}\n");
     std::string s = o.str();
-    fwrite(s.data(), 1, s.size(), fp);
-    fclose(fp);
+    bool ok = (fwrite(s.data(), 1, s.size(), fp) == s.size()) && (fflush(fp) == 0);
+    HANDLE fh = (HANDLE)_get_osfhandle(_fileno(fp));
+    if (ok && fh != INVALID_HANDLE_VALUE) FlushFileBuffers(fh);
+    if (fclose(fp) != 0) ok = false;
+    if (ok) {
+        if (!MoveFileExW(tmp_path.c_str(), G.config_path.c_str(),
+                         MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(tmp_path.c_str());
+        }
+    } else {
+        DeleteFileW(tmp_path.c_str());
+    }
 }
 
 static void schedule_save() {
@@ -2040,21 +2216,37 @@ static void ctx_draw_icon(Graphics &g, int act, REAL cx, REAL cy, Color col, boo
     }
 }
 
+static double ctx_speed_pill_idx(double spd) {
+    if (spd < 0.75) return 0.0;
+    if (spd < 1.25) return 1.0;
+    if (spd < 1.75) return 2.0;
+    return 3.0;
+}
+
+static Color ctx_lerp_color(Color a, Color b, double t) {
+    t = std::clamp(t, 0.0, 1.0);
+    auto lerp = [t](BYTE x, BYTE y) -> BYTE {
+        return (BYTE)std::clamp((int)std::lround(x + (y - x) * t), 0, 255);
+    };
+    return Color(lerp(a.GetA(), b.GetA()), lerp(a.GetR(), b.GetR()),
+                 lerp(a.GetG(), b.GetG()), lerp(a.GetB(), b.GetB()));
+}
+
 static void ctx_build_layout(OverlayItem *ov) {
     auto &m = G.ctx_menu;
     m.hits.clear();
-    m.width = 246;
-    const int pad = 12;
-    const int cw = m.width - pad * 2; // 222
+    m.width = 258;
+    const int pad = 13;
+    const int cw = m.width - pad * 2; // 232
 
     // Header live scale reset pill
-    m.hits.push_back({{m.width - pad - 48, 12, m.width - pad, 32}, CA_SCALE_RESET, 1.0, L"100%", false, false});
+    m.hits.push_back({{m.width - pad - 50, 12, m.width - pad, 33}, CA_SCALE_RESET, 1.0, L"100%", false, false});
 
     // Quick-action icon dock (4 evenly spaced tiles)
-    int y = 48;
+    int y = 49;
     int gap = 6;
-    int tw = (cw - gap * 3) / 4; // 51 exact
-    int th = 44;
+    int tw = (cw - gap * 3) / 4; // 53 exact
+    int th = 46;
     int tx = pad;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_PAUSE, 0,
                       TW(ov->paused ? STR_CTX_PLAY : STR_CTX_PAUSE), false, ov->paused});
@@ -2067,81 +2259,95 @@ static void ctx_build_layout(OverlayItem *ov) {
     tx += tw + gap;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_FLIP, 0,
                       TW(STR_CTX_FLIP), false, ov->flip_x});
-    y += th + 15;
+    y += th + 16;
 
     // Slim Size Slider
     y += 14;
-    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_SCALE_SLIDER, 0, TW(STR_CTX_SIZE), false, false});
-    y += 22;
+    m.hits.push_back({{pad, y, pad + cw, y + 20}, CA_SCALE_SLIDER, 0, TW(STR_CTX_SIZE), false, false});
+    y += 24;
 
     // Slim Opacity Slider
     y += 14;
-    m.hits.push_back({{pad, y, pad + cw, y + 18}, CA_OPACITY_SLIDER, 0, TW(STR_CTX_OPACITY), false, false});
-    y += 22;
+    m.hits.push_back({{pad, y, pad + cw, y + 20}, CA_OPACITY_SLIDER, 0, TW(STR_CTX_OPACITY), false, false});
+    y += 24;
 
     // Segmented Speed Control
-    y += 15;
+    y += 16;
     const wchar_t *spL[] = { L"0.5×", L"1×", L"1.5×", L"2×" };
     const double spV[]   = { 0.5, 1.0, 1.5, 2.0 };
-    int sw = (cw - 6) / 4; // 54 exact
+    int sw = (cw - 6) / 4;
     for (int i = 0; i < 4; i++) {
         int bx = pad + 3 + i * sw;
-        m.hits.push_back({{bx, y + 3, bx + sw, y + 23}, CA_SPEED, spV[i], spL[i], false, fabs(ov->speed - spV[i]) < 0.08});
+        m.hits.push_back({{bx, y + 3, bx + sw, y + 25}, CA_SPEED, spV[i], spL[i], false, fabs(ov->speed - spV[i]) < 0.08});
     }
-    y += 33 + 8;
+    m.speed_pill_tgt = ctx_speed_pill_idx(ov->speed);
+    y += 36 + 8;
 
     // Minimalist action rows
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_CENTER, 0, TW(STR_CTX_CENTER), false, false});
-    y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_LOCAL, 0, TW(STR_CTX_REP_LOCAL), false, false});
-    y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_REP_ONLINE, 0, TW(STR_CTX_REP_ONLINE), false, false});
-    y += 28;
-    m.hits.push_back({{8, y, m.width - 8, y + 27}, CA_OPEN_LAUNCHER, 0, TW(STR_CTX_OPEN_LAUNCHER), false, false});
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_CENTER, 0, TW(STR_CTX_CENTER), false, false});
+    y += 29;
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REP_LOCAL, 0, TW(STR_CTX_REP_LOCAL), false, false});
+    y += 29;
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REP_ONLINE, 0, TW(STR_CTX_REP_ONLINE), false, false});
+    y += 29;
+    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_OPEN_LAUNCHER, 0, TW(STR_CTX_OPEN_LAUNCHER), false, false});
+    y += 37;
+
+    m.hits.push_back({{8, y, m.width - 8, y + 29}, CA_REMOVE, 0, TW(STR_CTX_REMOVE), true, false});
     y += 36;
 
-    m.hits.push_back({{8, y, m.width - 8, y + 28}, CA_REMOVE, 0, TW(STR_CTX_REMOVE), true, false});
-    y += 34;
-
     m.height = y;
+    if (m.hover_t.size() != m.hits.size()) {
+        m.hover_t.assign(m.hits.size(), 0.0);
+        m.active_t.resize(m.hits.size(), 0.0);
+        for (size_t i = 0; i < m.hits.size(); i++) m.active_t[i] = m.hits[i].active ? 1.0 : 0.0;
+    }
 }
 
-static void ctx_draw_slider(Graphics &g, RECT rc, double norm, bool hovered) {
+static void ctx_draw_slider(Graphics &g, RECT rc, double norm, double halo_t) {
     norm = std::clamp(norm, 0.0, 1.0);
+    halo_t = std::clamp(halo_t, 0.0, 1.0);
     REAL tx = (REAL)rc.left + 6.0f;
     REAL tw = (REAL)(rc.right - rc.left) - 12.0f;
     REAL cy = (REAL)(rc.top + rc.bottom) * 0.5f;
 
-    ctx_fill_round(g, tx, cy - 2.0f, tw, 4.0f, 2.0f,
+    ctx_fill_round(g, tx, cy - 2.2f, tw, 4.4f, 2.2f,
                    g_is_light ? Color(36, 61, 31, 46) : Color(33, 255, 255, 255));
     REAL fw = (REAL)(tw * norm);
     if (fw > 1.5f) {
         GraphicsPath fp;
-        ctx_round_path(fp, tx, cy - 2.0f, fw, 4.0f, 2.0f);
+        ctx_round_path(fp, tx, cy - 2.2f, fw, 4.4f, 2.2f);
         LinearGradientBrush lgb(PointF(tx, cy), PointF(tx + fw, cy),
                                 g_is_light ? Color(255, 184, 41, 111) : Color(255, 232, 93, 159),
-                                g_is_light ? Color(255, 232, 93, 159) : Color(255, 255, 140, 194));
+                                g_is_light ? Color(255, 232, 93, 159) : Color(255, 255, 118, 184));
         g.FillPath(&lgb, &fp);
     }
     REAL kx = tx + fw;
-    if (hovered) {
-        SolidBrush glow(g_is_light ? Color(44, 184, 41, 111) : Color(56, 255, 140, 194));
-        g.FillEllipse(&glow, kx - 9.5f, cy - 9.5f, 19.0f, 19.0f);
+    if (halo_t > 0.01) {
+        REAL hr = (REAL)(5.5 + 5.5 * halo_t);
+        BYTE ha = (BYTE)std::clamp((int)std::lround((g_is_light ? 48.0 : 62.0) * halo_t), 0, 255);
+        SolidBrush glow(g_is_light ? Color(ha, 184, 41, 111) : Color(ha, 255, 118, 184));
+        g.FillEllipse(&glow, kx - hr, cy - hr, hr * 2.0f, hr * 2.0f);
     }
-    REAL kr = hovered ? 6.2f : 5.5f;
+    REAL kr = (REAL)(5.5 + 1.0 * halo_t);
     SolidBrush kb(Color(255, 255, 255, 255));
-    Pen kp(g_is_light ? Color(242, 184, 41, 111) : Color(242, 255, 140, 194), 1.7f);
+    Pen kp(g_is_light ? Color(242, 184, 41, 111) : Color(242, 255, 118, 184), (REAL)(1.7 + 0.25 * halo_t));
     g.FillEllipse(&kb, kx - kr, cy - kr, kr * 2.0f, kr * 2.0f);
     g.DrawEllipse(&kp, kx - kr, cy - kr, kr * 2.0f, kr * 2.0f);
 }
 
 static void ctx_render_layered(HWND hwnd);
 
+static void ctx_ensure_anim_timer(HWND hwnd) {
+    if (hwnd) SetTimer(hwnd, TIMER_CTX_ANIM, 16, nullptr);
+}
+
 static void ctx_apply_slider(int mx) {
     auto &m = G.ctx_menu;
     OverlayItem *ov = find_overlay(m.overlay_id);
     if (!ov) return;
-    double norm = std::clamp((mx - 18.0) / (double)(m.width - 36), 0.0, 1.0);
+    double pad = 19.0;
+    double norm = std::clamp((mx - pad) / (double)(m.width - 38), 0.0, 1.0);
     if (m.drag_slider == 0) {
         ov->scale = 0.15 + norm * (3.5 - 0.15);
         render_overlay(ov, false);
@@ -2176,7 +2382,8 @@ static void ctx_render_layered(HWND hwnd) {
 
     const bool lt = g_is_light;
     double t = std::clamp(m.anim_t, 0.0, 1.0);
-    double ease = 1.0 - std::pow(1.0 - t, 3.0);
+    double ease = m.closing ? (t * t) : (1.0 - std::pow(1.0 - t, 3.0));
+    double sc = m.closing ? (0.96 + 0.04 * ease) : (0.94 + 0.06 * ease);
 
     {
         Graphics g(hdc);
@@ -2184,95 +2391,125 @@ static void ctx_render_layered(HWND hwnd) {
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
 
-        // Material 3 anti-aliased rounded surface (NO jagged CreateRoundRectRgn!)
+        if (ease < 0.999) {
+            g.TranslateTransform((REAL)W * 0.5f, (REAL)H * 0.5f);
+            g.ScaleTransform((REAL)sc, (REAL)sc);
+            g.TranslateTransform(-(REAL)W * 0.5f, -(REAL)H * 0.5f);
+        }
+
+        // Material 3 anti-aliased rounded surface with subtle inner top highlight
         Color surf = lt ? Color(248, 255, 248, 251) : Color(246, 19, 21, 30);
-        Color bdr  = lt ? Color(32, 61, 23, 41)     : Color(28, 255, 255, 255);
+        Color bdr  = lt ? Color(32, 61, 23, 41)     : Color(30, 255, 255, 255);
         Color sepC = lt ? Color(24, 61, 31, 46)     : Color(18, 255, 255, 255);
         ctx_fill_round(g, 0.5f, 0.5f, (REAL)W - 1.0f, (REAL)H - 1.0f, 18.0f, surf);
         ctx_stroke_round(g, 0.5f, 0.5f, (REAL)W - 1.0f, (REAL)H - 1.0f, 18.0f, bdr, 1.0f);
 
+        {
+            LinearGradientBrush sheen(PointF(16.0f, 1.5f), PointF((REAL)W - 16.0f, 1.5f),
+                                      Color(0, 255, 255, 255), Color(lt ? 140 : 28, 255, 255, 255));
+            Color cs[3] = { Color(0, 255, 255, 255), Color(lt ? 140 : 28, 255, 255, 255), Color(0, 255, 255, 255) };
+            REAL ps[3] = { 0.0f, 0.5f, 1.0f };
+            sheen.SetInterpolationColors(cs, ps, 3);
+            g.FillRectangle(&sheen, 18.0f, 1.2f, (REAL)W - 36.0f, 1.0f);
+        }
+
         OverlayItem *ov = find_overlay(m.overlay_id);
         if (ov) {
-            Color dot = (ov->paused || G.idle_paused) ? Color(216, 140, 150, 173)
+            bool playing = (!ov->paused && !G.all_paused && !G.idle_paused);
+            if (playing && !ov->locked) {
+                double phase = std::fmod((double)(GetTickCount64() - m.open_ms) / 1400.0, 1.0);
+                double pulse = 0.5 - 0.5 * std::cos(phase * 6.283185307179586);
+                REAL pr = (REAL)(3.8 + 3.2 * pulse);
+                BYTE pa = (BYTE)std::clamp((int)std::lround((lt ? 62.0 : 72.0) * (1.0 - pulse * 0.5)), 0, 255);
+                SolidBrush pb(lt ? Color(pa, 184, 41, 111) : Color(pa, 255, 118, 184));
+                g.FillEllipse(&pb, 17.5f - pr, 22.5f - pr, pr * 2.0f, pr * 2.0f);
+            }
+            Color dot = !playing ? Color(216, 140, 150, 173)
                       : ov->locked ? Color(242, 235, 148, 51)
-                                   : (lt ? Color(242, 184, 41, 111) : Color(242, 255, 140, 194));
+                                   : (lt ? Color(242, 184, 41, 111) : Color(242, 255, 118, 184));
             SolidBrush db(dot);
-            g.FillEllipse(&db, 13.5f, 19.0f, 6.0f, 6.0f);
+            g.FillEllipse(&db, 14.4f, 19.4f, 6.2f, 6.2f);
 
             SolidBrush sepBr(sepC);
-            g.FillRectangle(&sepBr, 12, 40, W - 24, 1);
+            g.FillRectangle(&sepBr, 13, 41, W - 26, 1);
 
             bool speed_bg_drawn = false;
             for (size_t i = 0; i < m.hits.size(); i++) {
                 const auto &ht = m.hits[i];
-                bool hov = ((int)i == m.hover_idx);
+                double hov_t = (i < m.hover_t.size()) ? m.hover_t[i] : 0.0;
+                double act_t = (i < m.active_t.size()) ? m.active_t[i] : (ht.active ? 1.0 : 0.0);
                 REAL rx = (REAL)ht.rc.left, ry = (REAL)ht.rc.top;
                 REAL rw = (REAL)(ht.rc.right - ht.rc.left), rh = (REAL)(ht.rc.bottom - ht.rc.top);
 
                 if (ht.act == CA_SCALE_RESET) {
                     bool modified = fabs(ov->scale - 1.0) > 0.02;
-                    Color bgc = lt ? (hov ? Color(51, 184, 41, 111) : modified ? Color(31, 184, 41, 111) : Color(15, 61, 25, 41))
-                                   : (hov ? Color(56, 255, 140, 194) : modified ? Color(31, 255, 140, 194) : Color(17, 255, 255, 255));
-                    ctx_fill_round(g, rx, ry, rw, rh, 10.0f, bgc);
+                    Color base = lt ? (modified ? Color(31, 184, 41, 111) : Color(15, 61, 25, 41))
+                                    : (modified ? Color(33, 255, 118, 184) : Color(17, 255, 255, 255));
+                    Color hcol = lt ? Color(56, 184, 41, 111) : Color(61, 255, 118, 184);
+                    ctx_fill_round(g, rx, ry, rw, rh, 10.5f, ctx_lerp_color(base, hcol, hov_t));
                     continue;
                 }
                 if (ht.act == CA_PAUSE || ht.act == CA_LOCK || ht.act == CA_ONTOP || ht.act == CA_FLIP) {
-                    Color bgc = ht.active
-                        ? (lt ? Color(hov ? 51 : 33, 184, 41, 111) : Color(hov ? 56 : 36, 255, 140, 194))
-                        : (lt ? Color(hov ? 20 : 9, 61, 25, 41) : Color(hov ? 23 : 10, 255, 255, 255));
-                    Color bdc = ht.active
-                        ? (lt ? Color(107, 184, 41, 111) : Color(107, 255, 140, 194))
-                        : (lt ? Color(hov ? 38 : 18, 61, 25, 41) : Color(hov ? 38 : 15, 255, 255, 255));
-                    ctx_fill_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 12.0f, bgc);
-                    ctx_stroke_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 12.0f, bdc, 1.0f);
-                    Color ic = ht.active
-                        ? (lt ? Color(255, 173, 36, 102) : Color(255, 255, 143, 199))
-                        : hov ? (lt ? Color(255, 31, 23, 28) : Color(255, 245, 247, 252))
-                              : (lt ? Color(242, 92, 71, 82) : Color(242, 194, 204, 222));
-                    ctx_draw_icon(g, ht.act, rx + rw * 0.5f, ry + 15.5f, ic, ht.active);
-                    if (ht.act == CA_FLIP) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 7, W - 24, 1);
+                    Color inactBg = ctx_lerp_color(lt ? Color(9, 61, 25, 41) : Color(10, 255, 255, 255),
+                                                   lt ? Color(22, 61, 25, 41) : Color(24, 255, 255, 255), hov_t);
+                    Color actBg   = ctx_lerp_color(lt ? Color(33, 184, 41, 111) : Color(36, 255, 118, 184),
+                                                   lt ? Color(52, 184, 41, 111) : Color(56, 255, 118, 184), hov_t);
+                    Color inactBd = ctx_lerp_color(lt ? Color(18, 61, 25, 41) : Color(17, 255, 255, 255),
+                                                   lt ? Color(40, 61, 25, 41) : Color(40, 255, 255, 255), hov_t);
+                    Color actBd   = lt ? Color(112, 184, 41, 111) : Color(112, 255, 118, 184);
+                    ctx_fill_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 12.5f, ctx_lerp_color(inactBg, actBg, act_t));
+                    ctx_stroke_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 12.5f, ctx_lerp_color(inactBd, actBd, act_t), 1.0f);
+                    Color ic = ctx_lerp_color(
+                        ctx_lerp_color(lt ? Color(245, 92, 71, 82) : Color(245, 194, 204, 222),
+                                       lt ? Color(255, 31, 23, 28) : Color(255, 245, 247, 252), hov_t),
+                        lt ? Color(255, 173, 36, 102) : Color(255, 255, 143, 199), act_t);
+                    ctx_draw_icon(g, ht.act, rx + rw * 0.5f, ry + 16.0f, ic, ht.active);
+                    if (ht.act == CA_FLIP) g.FillRectangle(&sepBr, 13, ht.rc.bottom + 8, W - 26, 1);
                     continue;
                 }
                 if (ht.act == CA_SCALE_SLIDER) {
-                    ctx_draw_slider(g, ht.rc, (ov->scale - 0.15) / (3.5 - 0.15), hov || m.drag_slider == 0);
+                    ctx_draw_slider(g, ht.rc, (ov->scale - 0.15) / (3.5 - 0.15), m.slider_halo_t[0]);
                     continue;
                 }
                 if (ht.act == CA_OPACITY_SLIDER) {
-                    ctx_draw_slider(g, ht.rc, (ov->opacity - 0.15) / (1.0 - 0.15), hov || m.drag_slider == 1);
+                    ctx_draw_slider(g, ht.rc, (ov->opacity - 0.15) / (1.0 - 0.15), m.slider_halo_t[1]);
                     continue;
                 }
                 if (ht.act == CA_SPEED) {
                     if (!speed_bg_drawn) {
                         speed_bg_drawn = true;
-                        ctx_fill_round(g, 12.5f, ry - 2.5f, (REAL)(W - 24) - 1.0f, 25.0f, 12.5f,
+                        ctx_fill_round(g, 12.5f, ry - 2.5f, (REAL)(W - 26) + 1.0f, 27.0f, 13.5f,
                                        lt ? Color(10, 61, 25, 41) : Color(10, 255, 255, 255));
-                        ctx_stroke_round(g, 12.5f, ry - 2.5f, (REAL)(W - 24) - 1.0f, 25.0f, 12.5f,
+                        ctx_stroke_round(g, 12.5f, ry - 2.5f, (REAL)(W - 26) + 1.0f, 27.0f, 13.5f,
                                          lt ? Color(20, 61, 25, 41) : Color(17, 255, 255, 255), 1.0f);
+                        REAL pill_x = 16.0f + (REAL)(m.speed_pill_pos * (double)rw);
+                        ctx_fill_round(g, pill_x + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.5f,
+                                       lt ? Color(43, 184, 41, 111) : Color(48, 255, 118, 184));
+                        ctx_stroke_round(g, pill_x + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.5f,
+                                         lt ? Color(102, 184, 41, 111) : Color(107, 255, 118, 184), 1.0f);
                     }
-                    if (ht.active) {
-                        ctx_fill_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.0f,
-                                       lt ? Color(41, 184, 41, 111) : Color(46, 255, 140, 194));
-                        ctx_stroke_round(g, rx + 0.5f, ry + 0.5f, rw - 1.0f, rh - 1.0f, 10.0f,
-                                         lt ? Color(97, 184, 41, 111) : Color(97, 255, 140, 194), 1.0f);
-                    } else if (hov) {
+                    if (!ht.active && hov_t > 0.02) {
+                        BYTE ha = (BYTE)std::clamp((int)std::lround((lt ? 15.0 : 18.0) * hov_t), 0, 255);
                         ctx_fill_round(g, rx + 1.0f, ry + 1.0f, rw - 2.0f, rh - 2.0f, 10.0f,
-                                       lt ? Color(18, 61, 25, 41) : Color(19, 255, 255, 255));
+                                       lt ? Color(ha, 61, 25, 41) : Color(ha, 255, 255, 255));
                     }
-                    if (ht.val > 1.9) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 6, W - 24, 1);
+                    if (ht.val > 1.9) g.FillRectangle(&sepBr, 13, ht.rc.bottom + 7, W - 26, 1);
                     continue;
                 }
-                if (hov) {
+                if (hov_t > 0.01) {
+                    BYTE ha = (BYTE)std::clamp((int)std::lround((ht.destructive ? (lt ? 33.0 : 41.0) : (lt ? 18.0 : 19.0)) * hov_t), 0, 255);
                     Color bgc = ht.destructive
-                        ? Color(lt ? 30 : 38, 230, 66, 82)
-                        : (lt ? Color(17, 61, 25, 41) : Color(18, 255, 255, 255));
-                    ctx_fill_round(g, rx, ry, rw, rh, 10.0f, bgc);
+                        ? Color(ha, 230, 66, 82)
+                        : (lt ? Color(ha, 61, 25, 41) : Color(ha, 255, 255, 255));
+                    ctx_fill_round(g, rx, ry, rw, rh, 10.5f, bgc);
                 }
                 Color ic = ht.destructive
-                    ? (lt ? Color(hov ? 255 : 224, 199, 41, 56) : Color(hov ? 255 : 214, 250, 117, 122))
-                    : hov ? (lt ? Color(255, 31, 20, 26) : Color(255, 250, 250, 252))
-                          : (lt ? Color(242, 97, 77, 87) : Color(242, 158, 168, 191));
+                    ? ctx_lerp_color(lt ? Color(224, 199, 41, 56) : Color(214, 250, 117, 122),
+                                     lt ? Color(255, 199, 41, 56) : Color(255, 250, 117, 122), hov_t)
+                    : ctx_lerp_color(lt ? Color(242, 97, 77, 87) : Color(242, 158, 168, 191),
+                                     lt ? Color(255, 31, 20, 26) : Color(255, 250, 250, 252), hov_t);
                 ctx_draw_icon(g, ht.act, rx + 16.0f, ry + rh * 0.5f, ic, false);
-                if (ht.act == CA_OPEN_LAUNCHER) g.FillRectangle(&sepBr, 12, ht.rc.bottom + 4, W - 24, 1);
+                if (ht.act == CA_OPEN_LAUNCHER) g.FillRectangle(&sepBr, 13, ht.rc.bottom + 4, W - 26, 1);
             }
 
             // GDI+ crisp anti-aliased text pass (preserves alpha channel & uses embedded PrivateFontCollection!)
@@ -2294,20 +2531,22 @@ static void ctx_render_layered(HWND hwnd) {
             Color fgMuted = lt ? Color(242, 107, 87, 97)  : Color(235, 158, 168, 191);
             Color fgPink  = lt ? Color(255, 173, 36, 102) : Color(255, 255, 143, 199);
 
-            draw_str(ov->name, {26, 10, W - 66, 34}, 12.5f, FontStyleBold, fgMain, StringAlignmentNear);
+            draw_str(ov->name, {27, 10, W - 70, 35}, 12.5f, FontStyleBold, fgMain, StringAlignmentNear);
 
             for (size_t i = 0; i < m.hits.size(); i++) {
                 const auto &ht = m.hits[i];
-                bool hov = ((int)i == m.hover_idx);
+                double hov_t = (i < m.hover_t.size()) ? m.hover_t[i] : 0.0;
+                double act_t = (i < m.active_t.size()) ? m.active_t[i] : (ht.active ? 1.0 : 0.0);
                 if (ht.act == CA_SCALE_RESET) {
                     bool modified = fabs(ov->scale - 1.0) > 0.02;
                     std::wstring pct = std::to_wstring((int)std::lround(ov->scale * 100)) + L"%";
-                    draw_str(pct, ht.rc, 10.5f, FontStyleBold, (hov || modified) ? fgPink : fgMuted, StringAlignmentCenter);
+                    draw_str(pct, ht.rc, 10.5f, FontStyleBold,
+                             ctx_lerp_color(modified ? fgPink : fgMuted, fgPink, hov_t), StringAlignmentCenter);
                     continue;
                 }
                 if (ht.act == CA_PAUSE || ht.act == CA_LOCK || ht.act == CA_ONTOP || ht.act == CA_FLIP) {
-                    Color tc = ht.active ? fgPink : (hov ? fgMain : fgMuted);
-                    draw_str(ht.label, {ht.rc.left, ht.rc.top + 25, ht.rc.right, ht.rc.bottom - 2}, 9.5f,
+                    Color tc = ctx_lerp_color(ctx_lerp_color(fgMuted, fgMain, hov_t), fgPink, act_t);
+                    draw_str(ht.label, {ht.rc.left, ht.rc.top + 26, ht.rc.right, ht.rc.bottom - 2}, 9.5f,
                              ht.active ? FontStyleBold : FontStyleRegular, tc, StringAlignmentCenter);
                     continue;
                 }
@@ -2327,13 +2566,14 @@ static void ctx_render_layered(HWND hwnd) {
                     if (ht.val < 0.6) {
                         draw_str(TW(STR_CTX_SPEED), {13, ht.rc.top - 18, 140, ht.rc.top - 2}, 10.5f, FontStyleRegular, fgMuted, StringAlignmentNear);
                     }
-                    draw_str(ht.label, ht.rc, 10.5f, ht.active ? FontStyleBold : FontStyleRegular,
-                             ht.active ? fgPink : (hov ? fgMain : fgMuted), StringAlignmentCenter);
+                    Color tc = ctx_lerp_color(ctx_lerp_color(fgMuted, fgMain, hov_t), fgPink, act_t);
+                    draw_str(ht.label, ht.rc, 10.5f, ht.active ? FontStyleBold : FontStyleRegular, tc, StringAlignmentCenter);
                     continue;
                 }
                 Color tc = ht.destructive
-                    ? (lt ? Color(hov ? 255 : 230, 199, 41, 56) : Color(hov ? 255 : 224, 250, 122, 128))
-                    : (hov ? fgMain : (lt ? Color(235, 36, 28, 33) : Color(245, 219, 224, 237)));
+                    ? ctx_lerp_color(lt ? Color(230, 199, 41, 56) : Color(224, 250, 122, 128),
+                                     lt ? Color(255, 199, 41, 56) : Color(255, 250, 122, 128), hov_t)
+                    : ctx_lerp_color(lt ? Color(235, 36, 28, 33) : Color(245, 219, 224, 237), fgMain, hov_t);
                 draw_str(ht.label, {ht.rc.left + 32, ht.rc.top, ht.rc.right - 8, ht.rc.bottom}, 12.0f, FontStyleRegular, tc, StringAlignmentNear);
             }
         }
@@ -2354,11 +2594,11 @@ static void ctx_render_layered(HWND hwnd) {
 
     BLENDFUNCTION bf{};
     bf.BlendOp = AC_SRC_OVER;
-    bf.SourceConstantAlpha = (BYTE)std::clamp((int)std::lround(ease * 255.0), 10, 255);
+    bf.SourceConstantAlpha = (BYTE)std::clamp((int)std::lround(ease * 255.0), 8, 255);
     bf.AlphaFormat = AC_SRC_ALPHA;
     POINT ptSrc{0, 0};
     RECT wr{}; GetWindowRect(hwnd, &wr);
-    POINT ptDst{wr.left, wr.top + (int)std::lround((1.0 - ease) * 6.0)};
+    POINT ptDst{wr.left, wr.top + (m.closing ? 0 : (int)std::lround((1.0 - ease) * 6.0))};
     SIZE sz{W, H};
     UpdateLayeredWindow(hwnd, hdcScreen, &ptDst, &sz, hdc, &ptSrc, 0, &bf, ULW_ALPHA);
 
@@ -2368,6 +2608,16 @@ static void ctx_render_layered(HWND hwnd) {
     ReleaseDC(nullptr, hdcScreen);
 }
 
+static void ctx_start_close_animated(HWND hwnd) {
+    auto &m = G.ctx_menu;
+    if (!hwnd || m.closing) return;
+    m.closing = true;
+    m.drag_slider = -1;
+    m.close_start_ms = GetTickCount64();
+    m.last_anim_ms = m.close_start_ms;
+    ctx_ensure_anim_timer(hwnd);
+}
+
 static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto &m = G.ctx_menu;
     switch (msg) {
@@ -2375,10 +2625,39 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 1;
         case WM_TIMER:
             if (wp == TIMER_CTX_ANIM) {
-                double p = (double)(GetTickCount() - m.anim_start_ms) / 150.0;
-                m.anim_t = std::clamp(p, 0.0, 1.0);
+                ULONGLONG tnow = GetTickCount64();
+                double dt = m.last_anim_ms > 0 ? std::clamp((double)(tnow - m.last_anim_ms) / 1000.0, 0.001, 0.05) : 0.016;
+                m.last_anim_ms = tnow;
+                if (m.closing) {
+                    double p = std::clamp((double)(tnow - m.close_start_ms) / 100.0, 0.0, 1.0);
+                    m.anim_t = 1.0 - p;
+                    if (p >= 1.0) { DestroyWindow(hwnd); return 0; }
+                    ctx_render_layered(hwnd);
+                    return 0;
+                }
+                if (m.anim_t < 1.0) {
+                    double p = (double)(tnow - m.anim_start_ms) / 165.0;
+                    m.anim_t = std::clamp(p, 0.0, 1.0);
+                }
+                double k = 1.0 - std::exp(-dt * 18.0);
+                double ks = 1.0 - std::exp(-dt * 16.0);
+                for (size_t i = 0; i < m.hits.size(); i++) {
+                    double ht_tgt = ((int)i == m.hover_idx) ? 1.0 : 0.0;
+                    double ac_tgt = m.hits[i].active ? 1.0 : 0.0;
+                    m.hover_t[i] += (ht_tgt - m.hover_t[i]) * k;
+                    m.active_t[i] += (ac_tgt - m.active_t[i]) * k;
+                    if (fabs(m.hover_t[i] - ht_tgt) <= 0.008) m.hover_t[i] = ht_tgt;
+                    if (fabs(m.active_t[i] - ac_tgt) <= 0.008) m.active_t[i] = ac_tgt;
+                }
+                double h0 = (m.drag_slider == 0 || (m.hover_idx >= 0 && m.hits[m.hover_idx].act == CA_SCALE_SLIDER)) ? 1.0 : 0.0;
+                double h1 = (m.drag_slider == 1 || (m.hover_idx >= 0 && m.hits[m.hover_idx].act == CA_OPACITY_SLIDER)) ? 1.0 : 0.0;
+                m.slider_halo_t[0] += (h0 - m.slider_halo_t[0]) * k;
+                m.slider_halo_t[1] += (h1 - m.slider_halo_t[1]) * k;
+                if (fabs(m.slider_halo_t[0] - h0) <= 0.008) m.slider_halo_t[0] = h0;
+                if (fabs(m.slider_halo_t[1] - h1) <= 0.008) m.slider_halo_t[1] = h1;
+                m.speed_pill_pos += (m.speed_pill_tgt - m.speed_pill_pos) * ks;
+                if (fabs(m.speed_pill_pos - m.speed_pill_tgt) <= 0.008) m.speed_pill_pos = m.speed_pill_tgt;
                 ctx_render_layered(hwnd);
-                if (m.anim_t >= 1.0) KillTimer(hwnd, TIMER_CTX_ANIM);
                 return 0;
             }
             break;
@@ -2389,6 +2668,7 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEMOVE: {
+            if (m.closing) return 0;
             int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
             if (m.drag_slider >= 0) {
                 ctx_apply_slider(mx);
@@ -2401,11 +2681,13 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (hov != m.hover_idx) {
                 m.hover_idx = hov;
+                ctx_ensure_anim_timer(hwnd);
                 ctx_render_layered(hwnd);
             }
             return 0;
         }
         case WM_LBUTTONDOWN: {
+            if (m.closing) return 0;
             POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             OverlayItem *ov = find_overlay(m.overlay_id);
             if (!ov) { DestroyWindow(hwnd); return 0; }
@@ -2421,24 +2703,24 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         ctx_render_layered(hwnd); return 0;
                     case CA_PAUSE:
                         ov->paused = !ov->paused; schedule_overlay_timer(ov); schedule_save(); refresh_cardview();
-                        ctx_build_layout(ov); ctx_render_layered(hwnd); return 0;
+                        ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_LOCK:
                         ov->locked = !ov->locked; schedule_save(); refresh_cardview();
-                        ctx_build_layout(ov); ctx_render_layered(hwnd); return 0;
+                        ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_ONTOP:
                         G.settings.always_on_top = !G.settings.always_on_top;
                         G.desktop_is_fg = is_desktop_window(GetForegroundWindow());
                         update_idle_state_win(GetForegroundWindow());
                         apply_all_overlay_layers(); save_config(); refresh_cardview();
-                        ctx_build_layout(ov); ctx_render_layered(hwnd); return 0;
+                        ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_SPEED:
                         ov->speed = ht.val; schedule_overlay_timer(ov); schedule_save();
-                        ctx_build_layout(ov); ctx_render_layered(hwnd); return 0;
+                        ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_FLIP:
-                        ov->flip_x = !ov->flip_x; render_overlay(ov, false); schedule_save();
-                        ctx_build_layout(ov); ctx_render_layered(hwnd); return 0;
+                        start_overlay_flip(ov); schedule_save();
+                        ctx_build_layout(ov); ctx_ensure_anim_timer(hwnd); ctx_render_layered(hwnd); return 0;
                     case CA_CENTER:
-                        center_overlay(ov); DestroyWindow(hwnd); return 0;
+                        center_overlay(ov); ctx_start_close_animated(hwnd); return 0;
                     case CA_REP_LOCAL: {
                         std::string id = ov->id;
                         DestroyWindow(hwnd);
@@ -2477,14 +2759,15 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             m.drag_slider = -1;
             return 0;
         case WM_KILLFOCUS:
-            DestroyWindow(hwnd);
+            ctx_start_close_animated(hwnd);
             return 0;
         case WM_KEYDOWN:
-            if (wp == VK_ESCAPE) { DestroyWindow(hwnd); return 0; }
+            if (wp == VK_ESCAPE) { ctx_start_close_animated(hwnd); return 0; }
             break;
         case WM_DESTROY:
             KillTimer(hwnd, TIMER_CTX_ANIM);
             m.hwnd = nullptr;
+            m.closing = false;
             m.drag_slider = -1;
             m.hover_idx = -1;
             return 0;
@@ -2494,27 +2777,36 @@ static LRESULT CALLBACK CtxMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 static void show_overlay_context_menu(OverlayItem *ov, POINT pt) {
-    if (!ov) return;
+    if (!ov || ov->removing) return;
     if (G.ctx_menu.hwnd) DestroyWindow(G.ctx_menu.hwnd);
-    G.ctx_menu.overlay_id = ov->id;
-    G.ctx_menu.hover_idx = -1;
-    G.ctx_menu.drag_slider = -1;
-    G.ctx_menu.anim_t = 0.0;
-    G.ctx_menu.anim_start_ms = GetTickCount();
+    auto &m = G.ctx_menu;
+    m.overlay_id = ov->id;
+    m.closing = false;
+    m.hover_idx = -1;
+    m.drag_slider = -1;
+    m.anim_t = 0.0;
+    ULONGLONG t = GetTickCount64();
+    m.anim_start_ms = t;
+    m.last_anim_ms = t;
+    m.open_ms = t;
+    m.hover_t.clear();
+    m.slider_halo_t[0] = m.slider_halo_t[1] = 0.0;
+    m.speed_pill_pos = ctx_speed_pill_idx(ov->speed);
+    m.speed_pill_tgt = m.speed_pill_pos;
     ctx_build_layout(ov);
 
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
-    int x = std::clamp((int)pt.x, 8, std::max(8, sw - G.ctx_menu.width - 8));
-    int y = std::clamp((int)pt.y, 8, std::max(8, sh - G.ctx_menu.height - 8));
+    int x = std::clamp((int)pt.x, 8, std::max(8, sw - m.width - 8));
+    int y = std::clamp((int)pt.y, 8, std::max(8, sh - m.height - 8));
 
     HWND hw = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, CLS_CTXMENU, L"",
-                              WS_POPUP, x, y, G.ctx_menu.width, G.ctx_menu.height,
+                              WS_POPUP, x, y, m.width, m.height,
                               nullptr, nullptr, G.hInst, nullptr);
-    G.ctx_menu.hwnd = hw;
+    m.hwnd = hw;
     ShowWindow(hw, SW_SHOW);
     SetForegroundWindow(hw);
     ctx_render_layered(hw);
-    SetTimer(hw, TIMER_CTX_ANIM, 16, nullptr);
+    ctx_ensure_anim_timer(hw);
 }
 
 // ---- Overlay Window Proc (Win+D safe & true Desktop Layer enforcement) ----
@@ -2545,7 +2837,31 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             return 0;
         }
         case WM_TIMER:
-            if (ov && wp == 1 && ov->asset && !ov->paused && !G.all_paused && !G.idle_paused && ov->visible && !G.all_hidden) {
+            if (ov && wp == TIMER_OV_ANIM) {
+                if (ov->removing && ov->anim_mode == OV_ANIM_DESPAWN) {
+                    double p = (double)(GetTickCount64() - ov->anim_start_ms) / 190.0;
+                    if (p >= 1.0) {
+                        for (auto it = G.despawning.begin(); it != G.despawning.end(); ++it) {
+                            if (it->get() == ov) {
+                                std::unique_ptr<OverlayItem> done = std::move(*it);
+                                G.despawning.erase(it);
+                                destroy_overlay_wnd(done.get());
+                                return 0;
+                            }
+                        }
+                        destroy_overlay_wnd(ov);
+                        return 0;
+                    }
+                    render_overlay(ov, false);
+                    return 0;
+                }
+                render_overlay(ov, false);
+                if (ov->anim_mode == OV_ANIM_NONE && !ov->flip_anim_active) {
+                    stop_overlay_anim_timer(ov);
+                }
+                return 0;
+            }
+            if (ov && wp == 1 && !ov->removing && ov->asset && !ov->paused && !G.all_paused && !G.idle_paused && ov->visible && !G.all_hidden) {
                 UINT next = ov->asset->next_frame();
                 render_overlay(ov, false);
                 double spd = std::clamp(ov->speed, 0.25, 3.0);
@@ -2554,13 +2870,13 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_SETCURSOR:
-            if (ov) {
+            if (ov && !ov->removing) {
                 SetCursor(LoadCursorW(nullptr, ov->locked ? IDC_ARROW : (ov->dragging ? IDC_SIZEALL : IDC_HAND)));
                 return TRUE;
             }
             break;
         case WM_LBUTTONDOWN:
-            if (ov && !ov->locked) {
+            if (ov && !ov->removing && !ov->locked) {
                 POINT pt; GetCursorPos(&pt);
                 ov->dragging = true;
                 ov->drag_off_x = pt.x - ov->x;
@@ -2569,7 +2885,7 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_MOUSEMOVE:
-            if (ov && ov->dragging && !ov->locked) {
+            if (ov && !ov->removing && ov->dragging && !ov->locked) {
                 POINT pt; GetCursorPos(&pt);
                 int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
                 ov->x = std::clamp((int)pt.x - ov->drag_off_x, -ov->surf_w + 24, sw - 24);
@@ -2587,13 +2903,13 @@ static LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
             return 0;
         case WM_RBUTTONUP:
-            if (ov) {
+            if (ov && !ov->removing) {
                 POINT pt; GetCursorPos(&pt);
                 show_overlay_context_menu(ov, pt);
             }
             return 0;
         case WM_MOUSEWHEEL:
-            if (ov && !ov->locked && G.settings.scroll_resize) {
+            if (ov && !ov->removing && !ov->locked && G.settings.scroll_resize) {
                 short delta = GET_WHEEL_DELTA_WPARAM(wp);
                 double f = delta > 0 ? 1.07 : (1.0 / 1.07);
                 ov->scale = std::clamp(ov->scale * f, 0.15, 3.5);
@@ -2616,6 +2932,9 @@ static void create_overlay_window(OverlayItem *ov) {
                                nullptr, nullptr, G.hInst, ov);
     render_overlay(ov, true);
     schedule_overlay_timer(ov);
+    if (ov->anim_mode != OV_ANIM_NONE || ov->flip_anim_active) {
+        start_overlay_anim_timer(ov);
+    }
 }
 
 // ---- Smooth Floating Slider Popup ----
@@ -3476,7 +3795,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.8.2").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -3894,7 +4213,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.8.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.9.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -3960,6 +4279,9 @@ static void layout_native_controls() {
 }
 
 static void switch_tab(LauncherTab t) {
+    if (t != TAB_ONLINE && !G.replace_target_id.empty()) {
+        G.replace_target_id.clear();
+    }
     release_inactive_tab_previews(t);
     G.tab = t;
     G.scroll_y = 0;
@@ -4104,14 +4426,28 @@ static void handle_hit_click(const App::Hit &h) {
         case HK_ALL_CENTER:
             for (auto &o : G.overlays) center_overlay(o.get());
             break;
-        case HK_ALL_CLEAR:
-            for (auto &o : G.overlays) destroy_overlay_wnd(o.get());
-            G.overlays.clear();
+        case HK_ALL_CLEAR: {
+            if (G.ctx_menu.hwnd) DestroyWindow(G.ctx_menu.hwnd);
+            std::vector<std::unique_ptr<OverlayItem>> batch;
+            batch.swap(G.overlays);
+            for (auto &doomed : batch) {
+                if (doomed->hwnd && doomed->visible && !G.all_hidden && IsWindowVisible(doomed->hwnd)) {
+                    doomed->removing = true;
+                    doomed->anim_mode = OV_ANIM_DESPAWN;
+                    doomed->anim_start_ms = GetTickCount64();
+                    OverlayItem *raw = doomed.get();
+                    G.despawning.push_back(std::move(doomed));
+                    start_overlay_anim_timer(raw);
+                } else {
+                    destroy_overlay_wnd(doomed.get());
+                }
+            }
             G.all_paused = G.all_hidden = false;
             ensure_mascot_loaded();
-            schedule_save();
+            save_config();
             refresh_cardview();
             break;
+        }
         case HK_ACT_PAUSE:
             if (h.index < (int)G.overlays.size()) {
                 auto *ov = G.overlays[h.index].get();
@@ -4170,7 +4506,17 @@ static void handle_hit_click(const App::Hit &h) {
             break;
         case HK_LIB_DEL:
             if (h.index < (int)G.library.size()) {
-                if (DeleteFileW(G.library[h.index]->path.c_str())) {
+                const std::wstring &del_path = G.library[h.index]->path;
+                bool in_use = false;
+                for (auto &o : G.overlays) {
+                    if (!o->removing && _wcsicmp(o->path.c_str(), del_path.c_str()) == 0) {
+                        in_use = true;
+                        break;
+                    }
+                }
+                if (in_use) {
+                    show_toast(TW(STR_TOAST_DEL_FAIL));
+                } else if (DeleteFileW(del_path.c_str())) {
                     G.library.erase(G.library.begin() + h.index);
                     show_toast(TW(STR_TOAST_REMOVED_LIB));
                 } else {

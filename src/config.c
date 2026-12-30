@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 /* ---- Safe JSON member readers (avoid g_critical on null/wrong types) ---- */
 static bool json_get_bool_safe(JsonObject *o, const char *k, bool def) {
@@ -362,15 +364,21 @@ void config_save(AppState *app) {
     json_builder_end_array(b);
     json_builder_end_object(b);
 
+    /* Atomic write: temp file + fsync + rename prevents truncated JSON under IPC concurrency */
     JsonGenerator *gen = json_generator_new();
     json_generator_set_pretty(gen, TRUE);
     JsonNode *root = json_builder_get_root(b);
     json_generator_set_root(gen, root);
-    GError *err = NULL;
-    if (!json_generator_to_file(gen, app->config_path, &err) && err) {
-        g_warning("config_save: %s", err->message);
-        g_error_free(err);
+    gsize out_len = 0;
+    gchar *out_data = json_generator_to_data(gen, &out_len);
+    if (out_data && out_len > 0) {
+        GError *err = NULL;
+        if (!g_file_set_contents(app->config_path, out_data, (gssize)out_len, &err) && err) {
+            g_warning("config_save: %s", err->message);
+            g_error_free(err);
+        }
     }
+    g_free(out_data);
     json_node_free(root);
     g_object_unref(gen);
     g_object_unref(b);
@@ -429,12 +437,19 @@ static bool files_equal(const char *a, const char *b) {
     return same;
 }
 
+static bool path_is_inside_dir(const char *path, const char *dir) {
+    if (!path || !dir || !dir[0]) return false;
+    size_t dlen = strlen(dir);
+    while (dlen > 1 && dir[dlen - 1] == '/') dlen--;
+    return strncmp(path, dir, dlen) == 0 && (path[dlen] == '/' || path[dlen] == '\0');
+}
+
 char *config_copy_to_library(AppState *app, const char *src_path, const char *preferred_name, GError **error) {
     if (!app || !app->library_dir || !src_path || !anim_is_supported_path(src_path)) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Apenas arquivos .gif e .png são permitidos.");
         return NULL;
     }
-    if (g_str_has_prefix(src_path, app->library_dir)) {
+    if (path_is_inside_dir(src_path, app->library_dir)) {
         return g_strdup(src_path);
     }
     gchar *base = preferred_name ? g_strdup(preferred_name) : g_path_get_basename(src_path);

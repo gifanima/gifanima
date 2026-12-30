@@ -258,6 +258,7 @@ static void reset_online_cancellable(AppState *app) {
 void online_init(AppState *app) {
     app->online_items = g_ptr_array_new_with_free_func((GDestroyNotify)online_item_free);
     app->online_prefetch_queue = g_queue_new();
+    app->online_inflight = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     /* Defense-in-depth BEFORE soup_session_new() so libgiognomeproxy.so never aborts
      * when GSettings schemas are absent (e.g. AppImage with empty/custom XDG_DATA_DIRS). */
     bool has_proxy_schema = false;
@@ -304,6 +305,10 @@ void online_cleanup(AppState *app) {
     if (app->online_items) {
         g_ptr_array_unref(app->online_items);
         app->online_items = NULL;
+    }
+    if (app->online_inflight) {
+        g_hash_table_destroy(app->online_inflight);
+        app->online_inflight = NULL;
     }
     g_free(app->online_category);
     app->online_category = NULL;
@@ -441,9 +446,17 @@ typedef struct {
 
 static void dl_ctx_free(DlCtx *ctx) {
     if (!ctx) return;
+    if (!ctx->is_prefetch && ctx->app && ctx->app->online_inflight && ctx->url) {
+        g_hash_table_remove(ctx->app->online_inflight, ctx->url);
+    }
     g_free(ctx->url);
     online_item_meta_free(ctx->meta);
     g_free(ctx);
+}
+
+bool online_is_inflight(AppState *app, const char *url) {
+    if (!app || !app->online_inflight || !url || !url[0]) return false;
+    return g_hash_table_contains(app->online_inflight, url);
 }
 
 static void finish_prefetch_slot(AppState *app, guint64 gen) {
@@ -607,6 +620,19 @@ void online_download_by_uid(AppState *app, guint64 uid, const OnlineItemMeta *fa
         }
         online_item_meta_free(meta);
         return;
+    }
+
+    if (!save_to_library && online_is_inflight(app, url)) {
+        online_item_meta_free(meta);
+        return;
+    }
+    if (app->online_inflight) {
+        if (g_hash_table_contains(app->online_inflight, url)) {
+            online_item_meta_free(meta);
+            launcher_toast(app, tr_lang(app->settings.lang, STR_TOAST_DL_INFLIGHT));
+            return;
+        }
+        g_hash_table_add(app->online_inflight, g_strdup(url));
     }
 
     DlCtx *ctx = g_new0(DlCtx, 1);

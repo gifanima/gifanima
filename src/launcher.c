@@ -387,47 +387,62 @@ static void add_file_to_screen(AppState *app, const char *path, const char *name
     sanitize_ipc_field(sname);
     sanitize_ipc_field(ssrc);
 
+    char reply[256] = {0};
     if (app->replace_target_id) {
         char *tid = g_strdup(app->replace_target_id);
         g_free(app->replace_target_id);
         app->replace_target_id = NULL;
         GError *err = NULL;
         char *lib_path = config_copy_to_library(app, path, NULL, &err);
-        const char *use_path = lib_path ? lib_path : path;
-        if (err) g_error_free(err);
+        if (!lib_path) {
+            launcher_toast(app, err ? err->message : T(app, STR_TOAST_DL_ERR));
+            if (err) g_error_free(err);
+            g_free(tid); g_free(sname); g_free(ssrc);
+            return;
+        }
         char *cmd = g_strdup_printf("REPLACE %s|%s|%s|%s|%d",
-            tid, use_path, sname, ssrc, pixel_art ? 1 : 0);
-        daemon_ipc_send(app, cmd);
+            tid, lib_path, sname, ssrc, pixel_art ? 1 : 0);
+        bool ok = daemon_ipc_request(app, cmd, reply, sizeof(reply));
         g_free(cmd);
         g_free(lib_path);
         g_free(tid);
         g_free(sname);
         g_free(ssrc);
+        if (!ok) {
+            launcher_toast(app, g_str_has_prefix(reply, "ERR disconnected") ? T(app, STR_TOAST_DAEMON_DISC)
+                                : T(app, STR_TOAST_STATIC_IGNORED));
+            return;
+        }
         launcher_toast(app, T(app, STR_TOAST_REPLACED));
         app->library_loaded = false;
+        daemon_ipc_reload_overlays(app);
         return;
     }
 
     GError *err = NULL;
     char *lib_path = config_copy_to_library(app, path, NULL, &err);
-    const char *use_path = lib_path ? lib_path : path;
-    if (err) {
-        g_error_free(err);
+    if (!lib_path) {
+        launcher_toast(app, err ? err->message : T(app, STR_TOAST_DL_ERR));
+        if (err) g_error_free(err);
+        g_free(sname); g_free(ssrc);
+        return;
     }
 
     char *cmd = g_strdup_printf("ADD %s|%s|%s|%d",
-        use_path, sname, ssrc, pixel_art ? 1 : 0);
-    bool sent = daemon_ipc_send(app, cmd);
+        lib_path, sname, ssrc, pixel_art ? 1 : 0);
+    bool ok = daemon_ipc_request(app, cmd, reply, sizeof(reply));
     g_free(cmd);
     g_free(lib_path);
     g_free(sname);
     g_free(ssrc);
-    if (!sent) {
-        launcher_toast(app, T(app, STR_TOAST_DAEMON_DISC));
+    if (!ok) {
+        launcher_toast(app, g_str_has_prefix(reply, "ERR disconnected") ? T(app, STR_TOAST_DAEMON_DISC)
+                            : (reply[0] ? reply + 4 : T(app, STR_TOAST_INVALID_FMT)));
         return;
     }
     app->library_loaded = false;
     launcher_toast(app, T(app, STR_TOAST_ADDED));
+    daemon_ipc_reload_overlays(app);
 }
 
 static void on_file_dialog_done(GObject *src, GAsyncResult *res, gpointer user_data) {
@@ -556,10 +571,16 @@ static void on_card_remove(GtkButton *b, gpointer d) {
     ActiveCardCtx *c = d;
     OverlayItem *it = ctx_item(c);
     if (!it) return;
+    AppState *app = c->app;
+    char reply[256] = {0};
     char *cmd = g_strdup_printf("REMOVE %s", it->id);
-    bool ok = daemon_ipc_send(c->app, cmd);
+    bool ok = daemon_ipc_request(app, cmd, reply, sizeof(reply));
     g_free(cmd);
-    if (!ok) launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC));
+    if (!ok) {
+        launcher_toast(app, T(app, STR_TOAST_DAEMON_DISC));
+        return;
+    }
+    daemon_ipc_reload_overlays(app);
 }
 
 static void on_card_scale_slider(GtkRange *range, gpointer d) {
@@ -988,6 +1009,16 @@ static void on_lib_delete(GtkButton *b, gpointer d) {
     (void)b;
     LibCardCtx *ctx = d;
     if (!ctx || !ctx->app || ctx->app->quitting) return;
+    /* Refuse deleting a file currently used by an active overlay so session restore stays valid */
+    if (ctx->app->overlays) {
+        for (guint i = 0; i < ctx->app->overlays->len; i++) {
+            OverlayItem *ov = g_ptr_array_index(ctx->app->overlays, i);
+            if (ov && ov->path && g_strcmp0(ov->path, ctx->path) == 0) {
+                launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DEL_FAIL));
+                return;
+            }
+        }
+    }
     if (remove(ctx->path) == 0) {
         launcher_toast(ctx->app, T(ctx->app, STR_TOAST_REMOVED_LIB));
     } else {
@@ -1225,8 +1256,13 @@ static void on_online_add_clicked(GtkButton *b, gpointer d) {
     (void)b;
     OnlCardCtx *ctx = d;
     if (!ctx || !ctx->app || ctx->app->quitting) return;
+    if (online_is_inflight(ctx->app, ctx->url)) {
+        launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DL_INFLIGHT));
+        return;
+    }
     launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DOWNLOADING));
-    online_download_by_uid(ctx->app, ctx->uid, ctx->meta, ctx->url, true, on_online_dl_add_cb, NULL);
+    /* save_to_library=false here so add_file_to_screen() is the single authoritative copy step */
+    online_download_by_uid(ctx->app, ctx->uid, ctx->meta, ctx->url, false, on_online_dl_add_cb, NULL);
 }
 
 static void on_online_dl_pc_cb(AppState *app, const OnlineItemMeta *meta, const char *local_path, GError *err, gpointer user_data) {
@@ -1498,7 +1534,17 @@ static void on_go_online_clicked(GtkButton *b, gpointer d) { (void)b; launcher_s
 static void on_pause_all_clicked(GtkButton *b, gpointer d) { (void)b; AppState *a = d; a->all_paused = !a->all_paused; daemon_ipc_send(a, "PAUSE_ALL"); launcher_schedule_refresh_active(a); }
 static void on_hide_all_clicked(GtkButton *b, gpointer d)  { (void)b; AppState *a = d; a->all_hidden = !a->all_hidden; daemon_ipc_send(a, "HIDE_ALL"); launcher_schedule_refresh_active(a); }
 static void on_center_all_clicked(GtkButton *b, gpointer d){ (void)b; daemon_ipc_send((AppState *)d, "CENTER_ALL"); }
-static void on_clear_all_clicked(GtkButton *b, gpointer d) { (void)b; AppState *a = d; daemon_ipc_send(a, "CLEAR_ALL"); g_ptr_array_set_size(a->overlays, 0); launcher_schedule_refresh_active(a); }
+static void on_clear_all_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    AppState *a = d;
+    char reply[128] = {0};
+    if (!daemon_ipc_request(a, "CLEAR_ALL", reply, sizeof(reply))) {
+        launcher_toast(a, T(a, STR_TOAST_DAEMON_DISC));
+        return;
+    }
+    g_ptr_array_set_size(a->overlays, 0);
+    launcher_schedule_refresh_active(a);
+}
 static void on_lib_search_changed(GtkSearchEntry *e, gpointer d) { (void)e; launcher_refresh_library((AppState *)d); }
 static void on_open_lib_folder(GtkButton *b, gpointer d) {
     (void)b;
@@ -2231,9 +2277,15 @@ static void on_nav_selected(GtkListBox *lb, GtkListBoxRow *row, gpointer d) {
         adw_view_stack_set_visible_child_name(app->view_stack, pid);
 
         bool on_active = (g_strcmp0(pid, "active") == 0);
+        bool on_online = (g_strcmp0(pid, "online") == 0);
+        if (!on_online && app->replace_target_id) {
+            g_free(app->replace_target_id);
+            app->replace_target_id = NULL;
+            if (app->online_items && app->online_items->len > 0) launcher_refresh_online_ui(app);
+        }
         set_previews_paused(app->active_previews, !on_active);
         set_previews_paused(app->library_previews, g_strcmp0(pid, "library") != 0);
-        set_previews_paused(app->online_previews, g_strcmp0(pid, "online") != 0);
+        set_previews_paused(app->online_previews, !on_online);
         if (app->active_empty) {
             AnimPreview *mp = g_object_get_data(G_OBJECT(app->active_empty), "mascot-preview");
             if (mp) anim_preview_set_paused(mp, !on_active || (app->overlays && app->overlays->len > 0));
