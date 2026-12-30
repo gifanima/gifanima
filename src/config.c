@@ -99,6 +99,7 @@ static void settings_set_defaults(AppSettings *s) {
     s->tray_enabled    = true;
     s->start_minimized = false;
     s->always_on_top   = true;
+    s->idle_mode       = false;
     s->lock_new_gifs   = false;
     s->restore_session = true;
     s->autostart       = false;
@@ -142,7 +143,24 @@ void config_apply_autostart(AppState *app) {
     if (appimage && appimage[0]) {
         exe_path = g_strdup(appimage);
     } else {
-        exe_path = g_file_read_link("/proc/self/exe", NULL);
+        char *self = g_file_read_link("/proc/self/exe", NULL);
+        if (self) {
+            /* Fix: launcher calls config_apply_autostart, so point autostart at the daemon binary 'gifanima' */
+            if (g_str_has_suffix(self, "/gifanima-launcher")) {
+                char *dir = g_path_get_dirname(self);
+                char *daemon = g_build_filename(dir, "gifanima", NULL);
+                if (g_file_test(daemon, G_FILE_TEST_IS_EXECUTABLE)) {
+                    exe_path = daemon;
+                    g_free(self);
+                } else {
+                    g_free(daemon);
+                    exe_path = self;
+                }
+                g_free(dir);
+            } else {
+                exe_path = self;
+            }
+        }
         if (!exe_path) exe_path = g_strdup("gifanima");
     }
 
@@ -155,7 +173,8 @@ void config_apply_autostart(AppState *app) {
         "Exec=\"%s\" --minimized\n"
         "Icon=gifanima\n"
         "Terminal=false\n"
-        "X-GNOME-Autostart-enabled=true\n",
+        "X-GNOME-Autostart-enabled=true\n"
+        "X-KDE-autostart-after=panel\n",
         exe_path);
     g_file_set_contents(path, content, -1, NULL);
     g_free(content);
@@ -183,6 +202,14 @@ void config_apply_autostart(AppState *app) {
     g_free(spath); g_free(sdir);
 }
 
+bool config_is_effective_light(AppState *app) {
+    if (!app) return false;
+    if (app->settings.theme == THEME_LIGHT) return true;
+    if (app->settings.theme == THEME_DARK) return false;
+    AdwStyleManager *sm = adw_style_manager_get_default();
+    return sm ? !adw_style_manager_get_dark(sm) : false;
+}
+
 void config_apply_theme(AppState *app) {
     AdwStyleManager *sm = adw_style_manager_get_default();
     switch (app->settings.theme) {
@@ -190,6 +217,13 @@ void config_apply_theme(AppState *app) {
         case THEME_SYSTEM: adw_style_manager_set_color_scheme(sm, ADW_COLOR_SCHEME_DEFAULT); break;
         case THEME_DARK:
         default:           adw_style_manager_set_color_scheme(sm, ADW_COLOR_SCHEME_FORCE_DARK); break;
+    }
+    bool is_light = config_is_effective_light(app);
+    app->effective_light = is_light;
+    if (app->launcher_window) {
+        if (is_light) gtk_widget_add_css_class(app->launcher_window, "gifanima-light");
+        else gtk_widget_remove_css_class(app->launcher_window, "gifanima-light");
+        gtk_widget_queue_draw(app->launcher_window);
     }
 }
 
@@ -220,6 +254,7 @@ void config_load(AppState *app) {
             app->settings.tray_enabled    = json_get_bool_safe(so, "tray_enabled", true);
             app->settings.start_minimized = json_get_bool_safe(so, "start_minimized", false);
             app->settings.always_on_top   = json_get_bool_safe(so, "always_on_top", true);
+            app->settings.idle_mode       = json_get_bool_safe(so, "idle_mode", false);
             app->settings.lock_new_gifs   = json_get_bool_safe(so, "lock_new_gifs", false);
             app->settings.restore_session = json_get_bool_safe(so, "restore_session", true);
             app->settings.scroll_resize   = json_get_bool_safe(so, "scroll_resize", true);
@@ -284,6 +319,7 @@ void config_save(AppState *app) {
     json_builder_set_member_name(b, "tray_enabled");    json_builder_add_boolean_value(b, app->settings.tray_enabled);
     json_builder_set_member_name(b, "start_minimized"); json_builder_add_boolean_value(b, app->settings.start_minimized);
     json_builder_set_member_name(b, "always_on_top");   json_builder_add_boolean_value(b, app->settings.always_on_top);
+    json_builder_set_member_name(b, "idle_mode");       json_builder_add_boolean_value(b, app->settings.idle_mode);
     json_builder_set_member_name(b, "lock_new_gifs");   json_builder_add_boolean_value(b, app->settings.lock_new_gifs);
     json_builder_set_member_name(b, "restore_session"); json_builder_add_boolean_value(b, app->settings.restore_session);
     json_builder_set_member_name(b, "scroll_resize");   json_builder_add_boolean_value(b, app->settings.scroll_resize);
@@ -420,6 +456,57 @@ char *config_copy_to_library(AppState *app, const char *src_path, const char *pr
     GFile *sf = g_file_new_for_path(src_path);
     GFile *df = g_file_new_for_path(dest);
     if (!g_file_copy(sf, df, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, error)) {
+        g_object_unref(sf);
+        g_object_unref(df);
+        g_free(dest);
+        return NULL;
+    }
+    g_object_unref(sf);
+    g_object_unref(df);
+    return dest;
+}
+
+char *config_copy_to_downloads(const char *src_path, const char *preferred_name, GError **error) {
+    if (!src_path || !g_file_test(src_path, G_FILE_TEST_IS_REGULAR)) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Arquivo não encontrado.");
+        return NULL;
+    }
+    const char *dl_dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    char *fallback_dl = NULL;
+    if (!dl_dir || !dl_dir[0]) {
+        fallback_dl = g_build_filename(g_get_home_dir(), "Downloads", NULL);
+        dl_dir = fallback_dl;
+    }
+    g_mkdir_with_parents(dl_dir, 0755);
+
+    gchar *base = preferred_name && preferred_name[0] ? g_strdup(preferred_name) : g_path_get_basename(src_path);
+    char *clean = sanitize_filename(base);
+    g_free(base);
+    if (!strrchr(clean, '.')) {
+        const char *sd = strrchr(src_path, '.');
+        char *with_ext = g_strdup_printf("%s%s", clean, sd ? sd : ".gif");
+        g_free(clean);
+        clean = with_ext;
+    }
+
+    char *dest = g_build_filename(dl_dir, clean, NULL);
+    if (g_file_test(dest, G_FILE_TEST_EXISTS)) {
+        const char *dot = strrchr(clean, '.');
+        char *stem = dot ? g_strndup(clean, (gsize)(dot - clean)) : g_strdup(clean);
+        const char *ext = dot ? dot : ".gif";
+        for (int n = 1; n < 1000; n++) {
+            g_free(dest);
+            dest = g_strdup_printf("%s/%s_%d%s", dl_dir, stem, n, ext);
+            if (!g_file_test(dest, G_FILE_TEST_EXISTS)) break;
+        }
+        g_free(stem);
+    }
+    g_free(clean);
+    g_free(fallback_dl);
+
+    GFile *sf = g_file_new_for_path(src_path);
+    GFile *df = g_file_new_for_path(dest);
+    if (!g_file_copy(sf, df, G_FILE_COPY_NONE, NULL, NULL, NULL, error)) {
         g_object_unref(sf);
         g_object_unref(df);
         g_free(dest);

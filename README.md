@@ -1,8 +1,20 @@
-# gifanima v2.6.0
+# gifanima v2.7.0
 
 Aplicativo nativo ultra-leve para **Windows** e **Linux** que mantém múltiplos GIFs animados transparentes e desktop pets direto na sua tela — acima de todas as janelas ou apenas na área de trabalho.
 
 Site oficial: https://gifanima.github.io/
+
+## Novidades da v2.7.0
+- **Material Design 3 (Sakura Pink) em ambas as plataformas:** interface unificada (Linux GTK4/libadwaita e Windows GDI+ anti-aliased com superfícies translúcidas, cantos arredondados suaves, sombras sutis, botões em pílula com gradiente e escala DPI `PerMonitorV2`).
+- **Tema Claro / Sistema / Escuro corrigido** em ambas as builds (incluindo fundo animado Sakura Blossom no modo claro e mini painel de botão direito adaptado ao tema).
+- **Animações aprimoradas:** transições suaves entre abas, animação de entrada no mini painel de botão direito e switches Material 3 animados (0% CPU quando ocioso).
+- **Correções Linux (Bandeja, Autostart e Ryoku Shell):**
+  - Reconexão automática do ícone na bandeja D-Bus (`NameOwnerChanged` + retry periódico para `StatusNotifierWatcher`).
+  - Correção do autostart para apontar ao daemon `gifanima` em vez de `gifanima-launcher`.
+  - Listener de eventos `socket2.sock` no Hyprland para reempilhar overlays em modo Desktop após abrir/fechar edição da área de trabalho (`Super+Shift+D`) ou widgets.
+- **Modo Ocioso:** pausa automaticamente os GIFs quando há uma janela focada ou maximizada (automaticamente desabilitado quando a sobreposição em todas as janelas está ativa).
+- **Atualizações diretas do GitHub:** botão discreto para procurar e baixar a versão mais recente das Releases.
+- **Download de GIF para o computador:** botão discreto em Na Tela, Biblioteca e Online para salvar direto na pasta Downloads.
 
 ## Novidades da v2.6.0
 - **10 idiomas integrados** (Português BR, English, Español, Français, Deutsch, Italiano, Русский, 日本語, 中文 简体, 한국어) com troca em tempo real nas Configurações (launcher, menu de contexto e bandeja).

@@ -2,6 +2,7 @@
 #include <math.h>
 #include <string.h>
 #include <malloc.h>
+#include <sys/stat.h>
 
 static inline const char *T(AppState *app, StrId id) {
     return tr_lang(app ? app->settings.lang : LANG_PT_BR, id);
@@ -33,20 +34,22 @@ static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
 static double g_orb_last_t = -1.0;
 static int g_orb_last_w = 0, g_orb_last_h = 0;
+static bool g_orb_last_light = false;
 static uint32_t g_orb_px[ORB_W * ORB_H];
 static cairo_surface_t *g_orb_surf = NULL;
 
-static void render_orb_surface(int view_w, int view_h) {
+static void render_orb_surface(int view_w, int view_h, bool is_light) {
     if (!g_orb_surf) {
         g_orb_surf = cairo_image_surface_create_for_data(
             (unsigned char *)g_orb_px, CAIRO_FORMAT_RGB24, ORB_W, ORB_H, ORB_W * 4);
     }
-    if (g_orb_t == g_orb_last_t && view_w == g_orb_last_w && view_h == g_orb_last_h) {
+    if (g_orb_t == g_orb_last_t && view_w == g_orb_last_w && view_h == g_orb_last_h && is_light == g_orb_last_light) {
         return; /* Cached! Zero math on hover/button repaints */
     }
     g_orb_last_t = g_orb_t;
     g_orb_last_w = view_w;
     g_orb_last_h = view_h;
+    g_orb_last_light = is_light;
 
     double t = g_orb_t;
     double cx1 = 0.62 + 0.24 * sin(t * 0.42);
@@ -76,13 +79,24 @@ static void render_orb_surface(int view_w, int view_h) {
             double dx2 = (u - cx2) * (u - cx2) * a2;
             double dx3 = (u - cx3) * (u - cx3) * a2;
 
-            double w1 = exp(-(dx1 + dy1) * k1) * 0.42;
-            double w2 = exp(-(dx2 + dy2) * k2) * 0.30;
-            double w3 = exp(-(dx3 + dy3) * k3) * 0.16;
-
-            double r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
-            double g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
-            double b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
+            double r, g, b;
+            if (is_light) {
+                /* Soft Material 3 Sakura Blossom Light ambient mesh */
+                double w1 = exp(-(dx1 + dy1) * k1) * 0.26;
+                double w2 = exp(-(dx2 + dy2) * k2) * 0.20;
+                double w3 = exp(-(dx3 + dy3) * k3) * 0.14;
+                r = 255.0 - w1 * 6.0  - w2 * 16.0 - w3 * 2.0;
+                g = 247.0 - w1 * 72.0 - w2 * 48.0 - w3 * 28.0;
+                b = 251.0 - w1 * 38.0 - w2 * 12.0 - w3 * 18.0;
+            } else {
+                /* Deep Material 3 Obsidian Sakura Dark ambient mesh */
+                double w1 = exp(-(dx1 + dy1) * k1) * 0.42;
+                double w2 = exp(-(dx2 + dy2) * k2) * 0.30;
+                double w3 = exp(-(dx3 + dy3) * k3) * 0.16;
+                r = 8.0  + w1 * 255.0 + w2 * 238.0 + w3 * 255.0;
+                g = 9.0  + w1 * 68.0  + w2 * 96.0  + w3 * 112.0;
+                b = 15.0 + w1 * 158.0 + w2 * 204.0 + w3 * 184.0;
+            }
 
             double dith = (((x * 17 + y * 31) & 3) - 1.5) * 0.4;
             uint32_t ri = (uint32_t)CLAMP((int)(r + dith), 0, 255);
@@ -95,9 +109,10 @@ static void render_orb_surface(int view_w, int view_h) {
 }
 
 static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
-    (void)area; (void)user_data;
+    (void)area;
+    AppState *app = (AppState *)user_data;
     if (width <= 0 || height <= 0) return;
-    render_orb_surface(width, height);
+    render_orb_surface(width, height, app ? app->effective_light : false);
     cairo_save(cr);
     cairo_scale(cr, (double)width / (double)ORB_W, (double)height / (double)ORB_H);
     cairo_set_source_surface(cr, g_orb_surf, 0, 0);
@@ -368,6 +383,26 @@ static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *
 static void on_card_vis(GtkButton *b, gpointer d)     { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { it->visible = !it->visible; send_item_bool(c->app, "VISIBLE", it->id, it->visible); launcher_schedule_refresh_active(c->app); } }
 static void on_card_center(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { char *cmd = g_strdup_printf("CENTER %s", it->id); daemon_ipc_send(c->app, cmd); g_free(cmd); } }
 static void on_card_replace(GtkButton *b, gpointer d) { (void)b; OverlayItem *it = ctx_item(d); if (it) launcher_open_file_chooser(it->app, it); }
+static void on_card_download(GtkButton *b, gpointer d) {
+    (void)b;
+    ActiveCardCtx *c = d;
+    OverlayItem *it = ctx_item(c);
+    if (!it || !it->path) return;
+    GError *err = NULL;
+    char *pref = g_strdup_printf("%s.%s", it->name ? it->name : "gifanima", (it->anim && it->anim->is_png) ? "png" : "gif");
+    char *dst = config_copy_to_downloads(it->path, pref, &err);
+    g_free(pref);
+    if (dst) {
+        char *bn = g_path_get_basename(dst);
+        char *msg = g_strdup_printf(T(c->app, STR_TOAST_DL_PC_OK), bn);
+        launcher_toast(c->app, msg);
+        g_free(msg); g_free(bn); g_free(dst);
+    } else {
+        if (err) g_error_free(err);
+        launcher_toast(c->app, T(c->app, STR_TOAST_DL_PC_FAIL));
+    }
+}
+
 static void on_card_remove(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { char *cmd = g_strdup_printf("REMOVE %s", it->id); daemon_ipc_send(c->app, cmd); g_free(cmd); } }
 
 static void on_card_scale_slider(GtkRange *range, gpointer d) {
@@ -390,6 +425,174 @@ static void on_card_scale_slider(GtkRange *range, gpointer d) {
         daemon_ipc_send(c->app, cmd);
         g_free(cmd);
     }
+}
+
+/* ---- GitHub Release Update Checker & Downloader ---- */
+static int parse_semver_part(const char **p) {
+    int v = 0;
+    while (**p >= '0' && **p <= '9') { v = v * 10 + (**p - '0'); (*p)++; }
+    if (**p == '.') (*p)++;
+    return v;
+}
+
+static bool is_newer_version(const char *remote_tag, const char *local_ver) {
+    if (!remote_tag || !local_ver) return false;
+    const char *r = remote_tag;
+    const char *l = local_ver;
+    if (*r == 'v' || *r == 'V') r++;
+    if (*l == 'v' || *l == 'V') l++;
+    for (int i = 0; i < 3; i++) {
+        int rv = parse_semver_part(&r);
+        int lv = parse_semver_part(&l);
+        if (rv > lv) return true;
+        if (rv < lv) return false;
+    }
+    return false;
+}
+
+typedef struct {
+    AppState *app;
+    char *filename;
+    char *dest_path;
+} UpdDlCtx;
+
+static void on_update_asset_done(GObject *src, GAsyncResult *res, gpointer ud) {
+    UpdDlCtx *u = (UpdDlCtx *)ud;
+    AppState *app = u->app;
+    app->update_checking = false;
+    GError *err = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
+    if (!bytes || err) {
+        if (bytes) g_bytes_unref(bytes);
+        if (err) g_error_free(err);
+        if (!app->quitting) launcher_toast(app, T(app, STR_UPD_FAIL));
+        g_free(u->filename); g_free(u->dest_path); g_free(u);
+        return;
+    }
+    gsize len = 0;
+    const guint8 *data = g_bytes_get_data(bytes, &len);
+    if (data && len > 0 && g_file_set_contents(u->dest_path, (const char *)data, (gssize)len, NULL)) {
+        chmod(u->dest_path, 0755);
+        if (!app->quitting) {
+            char *msg = g_strdup_printf(T(app, STR_UPD_DONE), u->filename);
+            launcher_toast(app, msg);
+            g_free(msg);
+            char *dir = g_path_get_dirname(u->dest_path);
+            char *uri = g_filename_to_uri(dir, NULL, NULL);
+            GtkUriLauncher *ul = gtk_uri_launcher_new(uri);
+            gtk_uri_launcher_launch(ul, app->launcher_window ? GTK_WINDOW(app->launcher_window) : NULL, NULL, NULL, NULL);
+            g_object_unref(ul); g_free(uri); g_free(dir);
+        }
+    } else if (!app->quitting) {
+        launcher_toast(app, T(app, STR_UPD_FAIL));
+    }
+    g_bytes_unref(bytes);
+    g_free(u->filename); g_free(u->dest_path); g_free(u);
+}
+
+static void on_update_check_done(GObject *src, GAsyncResult *res, gpointer ud) {
+    AppState *app = (AppState *)ud;
+    GError *err = NULL;
+    GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(src), res, &err);
+    if (!bytes || err) {
+        app->update_checking = false;
+        if (bytes) g_bytes_unref(bytes);
+        if (err) g_error_free(err);
+        if (!app->quitting) launcher_toast(app, T(app, STR_UPD_FAIL));
+        return;
+    }
+    gsize len = 0;
+    const char *json = (const char *)g_bytes_get_data(bytes, &len);
+    JsonParser *parser = json_parser_new();
+    bool handled = false;
+    if (json && len > 0 && json_parser_load_from_data(parser, json, (gssize)len, NULL)) {
+        JsonNode *root = json_parser_get_root(parser);
+        if (root && JSON_NODE_HOLDS_OBJECT(root)) {
+            JsonObject *obj = json_node_get_object(root);
+            const char *tag = json_object_has_member(obj, "tag_name") ? json_object_get_string_member(obj, "tag_name") : NULL;
+            const char *html_url = json_object_has_member(obj, "html_url") ? json_object_get_string_member(obj, "html_url") : APP_GITHUB_URL;
+            if (tag && tag[0]) {
+                handled = true;
+                if (!is_newer_version(tag, APP_VERSION)) {
+                    app->update_checking = false;
+                    app->update_available = false;
+                    if (!app->quitting) {
+                        char *msg = g_strdup_printf(T(app, STR_UPD_UP_TO_DATE), APP_VERSION);
+                        launcher_toast(app, msg);
+                        g_free(msg);
+                    }
+                } else {
+                    app->update_available = true;
+                    if (app->update_btn) gtk_widget_add_css_class(app->update_btn, "has-update");
+                    const char *dl_url = NULL;
+                    const char *dl_name = NULL;
+                    if (json_object_has_member(obj, "assets")) {
+                        JsonArray *assets = json_object_get_array_member(obj, "assets");
+                        guint an = assets ? json_array_get_length(assets) : 0;
+                        for (guint i = 0; i < an; i++) {
+                            JsonObject *ao = json_array_get_object_element(assets, i);
+                            if (!ao || !json_object_has_member(ao, "name") || !json_object_has_member(ao, "browser_download_url")) continue;
+                            const char *nm = json_object_get_string_member(ao, "name");
+                            if (nm && g_str_has_suffix(nm, ".AppImage")) {
+                                dl_name = nm;
+                                dl_url = json_object_get_string_member(ao, "browser_download_url");
+                                break;
+                            }
+                        }
+                    }
+                    const char *ver_clean = (*tag == 'v' || *tag == 'V') ? tag + 1 : tag;
+                    if (dl_url && dl_name && app->soup) {
+                        char *msg = g_strdup_printf(T(app, STR_UPD_AVAILABLE), ver_clean);
+                        launcher_toast(app, msg);
+                        g_free(msg);
+                        const char *dl_dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+                        char *fb = NULL;
+                        if (!dl_dir || !dl_dir[0]) { fb = g_build_filename(g_get_home_dir(), "Downloads", NULL); dl_dir = fb; }
+                        g_mkdir_with_parents(dl_dir, 0755);
+                        UpdDlCtx *u = g_new0(UpdDlCtx, 1);
+                        u->app = app;
+                        u->filename = g_strdup(dl_name);
+                        u->dest_path = g_build_filename(dl_dir, dl_name, NULL);
+                        g_free(fb);
+                        SoupMessage *dm = soup_message_new("GET", dl_url);
+                        if (dm) {
+                            soup_session_send_and_read_async(app->soup, dm, G_PRIORITY_DEFAULT, NULL, on_update_asset_done, u);
+                            g_object_unref(dm);
+                        } else {
+                            app->update_checking = false;
+                            g_free(u->filename); g_free(u->dest_path); g_free(u);
+                        }
+                    } else {
+                        app->update_checking = false;
+                        GtkUriLauncher *ul = gtk_uri_launcher_new(html_url);
+                        gtk_uri_launcher_launch(ul, app->launcher_window ? GTK_WINDOW(app->launcher_window) : NULL, NULL, NULL, NULL);
+                        g_object_unref(ul);
+                    }
+                }
+            }
+        }
+    }
+    g_object_unref(parser);
+    g_bytes_unref(bytes);
+    if (!handled) {
+        app->update_checking = false;
+        if (!app->quitting) launcher_toast(app, T(app, STR_UPD_FAIL));
+    }
+}
+
+static void on_check_updates_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    AppState *app = (AppState *)d;
+    if (!app || app->update_checking || !app->soup) return;
+    app->update_checking = true;
+    launcher_toast(app, T(app, STR_UPD_CHECKING));
+    SoupMessage *msg = soup_message_new("GET", APP_RELEASES_API);
+    if (!msg) { app->update_checking = false; return; }
+    SoupMessageHeaders *hdrs = soup_message_get_request_headers(msg);
+    soup_message_headers_append(hdrs, "Accept", "application/vnd.github+json");
+    soup_message_headers_append(hdrs, "User-Agent", "gifanima/" APP_VERSION);
+    soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT, NULL, on_update_check_done, app);
+    g_object_unref(msg);
 }
 
 static void on_open_github_clicked(GtkButton *b, gpointer d) {
@@ -416,8 +619,9 @@ void launcher_refresh_active(AppState *app) {
                            app->settings.lang == LANG_FR || app->settings.lang == LANG_IT)
                           ? (n == 1 ? "" : "s") : "";
         char *base = g_strdup_printf(T(app, STR_ACTIVE_COUNT_FMT), n, suf);
-        char *st = g_strdup_printf("%s%s%s", base,
+        char *st = g_strdup_printf("%s%s%s%s", base,
             app->all_paused ? T(app, STR_ACTIVE_PAUSED_TAG) : "",
+            app->idle_paused ? T(app, STR_ACTIVE_IDLE_TAG) : "",
             app->all_hidden ? T(app, STR_ACTIVE_HIDDEN_TAG) : "");
         gtk_label_set_text(GTK_LABEL(app->active_status_pill), st);
         g_free(base);
@@ -467,6 +671,7 @@ void launcher_refresh_active(AppState *app) {
         g_free(dim);
         gtk_box_append(GTK_BOX(brow), make_badge(it->anim && it->anim->is_png ? "PNG" : "GIF", "gifanima-badge-muted"));
         if (it->paused || app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_PAUSED), "gifanima-badge-warn"));
+        if (app->idle_paused && !it->paused && !app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_IDLE), "gifanima-badge-muted"));
         if (it->locked) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_LOCKED), "gifanima-badge-warn"));
         if (!it->visible || app->all_hidden) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_HIDDEN), "gifanima-badge-muted"));
         gtk_box_append(GTK_BOX(meta), brow);
@@ -522,6 +727,12 @@ void launcher_refresh_active(AppState *app) {
         g_signal_connect_data(bcen, "clicked", G_CALLBACK(on_card_center), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bcen);
 
+        GtkWidget *bdl = gtk_button_new_from_icon_name("gifanima-download-symbolic");
+        gtk_widget_add_css_class(bdl, "flat");
+        gtk_widget_set_tooltip_text(bdl, T(app, STR_TT_DOWNLOAD_GIF));
+        g_signal_connect_data(bdl, "clicked", G_CALLBACK(on_card_download), active_ctx_new(app, it->id), active_ctx_free, 0);
+        gtk_box_append(GTK_BOX(bar), bdl);
+
         GtkWidget *brm = gtk_button_new_from_icon_name("user-trash-symbolic");
         gtk_widget_add_css_class(brm, "flat");
         gtk_widget_add_css_class(brm, "error");
@@ -546,6 +757,23 @@ static void on_lib_add_screen(GtkButton *b, gpointer d) {
     (void)b;
     LibCardCtx *ctx = d;
     add_file_to_screen(ctx->app, ctx->path, NULL, "local", false);
+}
+
+static void on_lib_download(GtkButton *b, gpointer d) {
+    (void)b;
+    LibCardCtx *ctx = d;
+    if (!ctx || !ctx->app || ctx->app->quitting) return;
+    GError *err = NULL;
+    char *dst = config_copy_to_downloads(ctx->path, NULL, &err);
+    if (dst) {
+        char *bn = g_path_get_basename(dst);
+        char *msg = g_strdup_printf(T(ctx->app, STR_TOAST_DL_PC_OK), bn);
+        launcher_toast(ctx->app, msg);
+        g_free(msg); g_free(bn); g_free(dst);
+    } else {
+        if (err) g_error_free(err);
+        launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DL_PC_FAIL));
+    }
 }
 
 static void on_lib_delete(GtkButton *b, gpointer d) {
@@ -685,6 +913,13 @@ void launcher_refresh_library(AppState *app) {
         g_signal_connect_data(add_btn, "clicked", G_CALLBACK(on_lib_add_screen), c1, lib_ctx_free, 0);
         gtk_box_append(GTK_BOX(actions), add_btn);
 
+        LibCardCtx *c3 = g_new0(LibCardCtx, 1); c3->app = app; c3->path = g_strdup(path);
+        GtkWidget *dl_btn = gtk_button_new_from_icon_name("gifanima-download-symbolic");
+        gtk_widget_add_css_class(dl_btn, "flat");
+        gtk_widget_set_tooltip_text(dl_btn, T(app, STR_TT_DOWNLOAD_GIF));
+        g_signal_connect_data(dl_btn, "clicked", G_CALLBACK(on_lib_download), c3, lib_ctx_free, 0);
+        gtk_box_append(GTK_BOX(actions), dl_btn);
+
         LibCardCtx *c2 = g_new0(LibCardCtx, 1); c2->app = app; c2->path = g_strdup(path);
         GtkWidget *del_btn = gtk_button_new_from_icon_name("user-trash-symbolic");
         gtk_widget_add_css_class(del_btn, "flat");
@@ -784,6 +1019,38 @@ static void on_online_add_clicked(GtkButton *b, gpointer d) {
     if (!ctx || !ctx->app || ctx->app->quitting) return;
     launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DOWNLOADING));
     online_download_by_uid(ctx->app, ctx->uid, ctx->meta, ctx->url, true, on_online_dl_add_cb, NULL);
+}
+
+static void on_online_dl_pc_cb(AppState *app, const OnlineItemMeta *meta, const char *local_path, GError *err, gpointer user_data) {
+    (void)user_data;
+    if (!app || app->quitting) return;
+    if (err || !local_path) {
+        launcher_toast(app, err ? err->message : T(app, STR_TOAST_DL_PC_FAIL));
+        return;
+    }
+    char *pref = g_strdup_printf("%s.%s",
+        (meta && meta->title && meta->title[0]) ? meta->title : "gifanima",
+        (meta && meta->ext && meta->ext[0]) ? meta->ext : "gif");
+    GError *cerr = NULL;
+    char *dst = config_copy_to_downloads(local_path, pref, &cerr);
+    g_free(pref);
+    if (dst) {
+        char *bn = g_path_get_basename(dst);
+        char *msg = g_strdup_printf(T(app, STR_TOAST_DL_PC_OK), bn);
+        launcher_toast(app, msg);
+        g_free(msg); g_free(bn); g_free(dst);
+    } else {
+        if (cerr) g_error_free(cerr);
+        launcher_toast(app, T(app, STR_TOAST_DL_PC_FAIL));
+    }
+}
+
+static void on_online_dl_pc_clicked(GtkButton *b, gpointer d) {
+    (void)b;
+    OnlCardCtx *ctx = d;
+    if (!ctx || !ctx->app || ctx->app->quitting) return;
+    launcher_toast(ctx->app, T(ctx->app, STR_TOAST_DOWNLOADING));
+    online_download_by_uid(ctx->app, ctx->uid, ctx->meta, ctx->url, false, on_online_dl_pc_cb, NULL);
 }
 
 static void on_online_save_clicked(GtkButton *b, gpointer d) {
@@ -1015,6 +1282,12 @@ void launcher_refresh_online_ui(AppState *app) {
         g_signal_connect_data(sv_btn, "clicked", G_CALLBACK(on_online_save_clicked), onl_ctx_new(app, it), onl_ctx_free, 0);
         gtk_box_append(GTK_BOX(actions), sv_btn);
 
+        GtkWidget *dl_btn = gtk_button_new_from_icon_name("gifanima-download-symbolic");
+        gtk_widget_add_css_class(dl_btn, "flat");
+        gtk_widget_set_tooltip_text(dl_btn, T(app, STR_TT_DOWNLOAD_GIF));
+        g_signal_connect_data(dl_btn, "clicked", G_CALLBACK(on_online_dl_pc_clicked), onl_ctx_new(app, it), onl_ctx_free, 0);
+        gtk_box_append(GTK_BOX(actions), dl_btn);
+
         gtk_box_append(GTK_BOX(card), actions);
         gtk_flow_box_insert(GTK_FLOW_BOX(app->online_flow), card, -1);
     }
@@ -1091,10 +1364,25 @@ static void on_sw_min(GObject *obj, GParamSpec *p, gpointer d) {
     app->settings.start_minimized = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
+static void update_idle_row_sensitivity(AppState *app) {
+    if (!app || !app->idle_switch_row) return;
+    bool disabled = app->settings.always_on_top;
+    gtk_widget_set_sensitive(app->idle_switch_row, !disabled);
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(app->idle_switch_row),
+        T(app, disabled ? STR_SET_IDLE_DISABLED_SUB : STR_SET_IDLE_SUB));
+}
+
 static void on_sw_ontop(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
     app->settings.always_on_top = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
+    update_idle_row_sensitivity(app);
+    notify_daemon_settings(app);
+}
+static void on_sw_idle(GObject *obj, GParamSpec *p, gpointer d) {
+    (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
+    app->settings.idle_mode = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     notify_daemon_settings(app);
 }
 static void on_sw_locknew(GObject *obj, GParamSpec *p, gpointer d) {
@@ -1127,6 +1415,7 @@ static void on_theme_changed(GObject *obj, GParamSpec *p, gpointer d) {
     if (app->rebuilding_ui) return;
     app->settings.theme = (AppTheme)adw_combo_row_get_selected(ADW_COMBO_ROW(obj));
     config_apply_theme(app);
+    if (g_orb_area) gtk_widget_queue_draw(g_orb_area);
     notify_daemon_settings(app);
 }
 static gboolean deferred_rebuild_cb(gpointer d) {
@@ -1550,6 +1839,14 @@ static GtkWidget *build_settings_page(AppState *app) {
     g_signal_connect(sw_top, "notify::active", G_CALLBACK(on_sw_ontop), app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_top);
 
+    GtkWidget *sw_idle = adw_switch_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_idle), T(app, STR_SET_IDLE));
+    adw_switch_row_set_active(ADW_SWITCH_ROW(sw_idle), app->settings.idle_mode);
+    g_signal_connect(sw_idle, "notify::active", G_CALLBACK(on_sw_idle), app);
+    app->idle_switch_row = sw_idle;
+    update_idle_row_sensitivity(app);
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_idle);
+
     GtkWidget *sw_lock = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_lock), T(app, STR_SET_LOCKNEW));
     adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_lock), T(app, STR_SET_LOCKNEW_SUB));
@@ -1592,6 +1889,9 @@ static GtkWidget *build_about_page(AppState *app) {
     }
     g_free(ic128);
 
+    GtkWidget *ab_btns = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_halign(ab_btns, GTK_ALIGN_CENTER);
+
     GtkWidget *gh_btn = gtk_button_new();
     GtkWidget *gh_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(gh_box, GTK_ALIGN_CENTER);
@@ -1602,9 +1902,19 @@ static GtkWidget *build_about_page(AppState *app) {
     gtk_button_set_child(GTK_BUTTON(gh_btn), gh_box);
     gtk_widget_add_css_class(gh_btn, "suggested-action");
     gtk_widget_add_css_class(gh_btn, "pill");
-    gtk_widget_set_halign(gh_btn, GTK_ALIGN_CENTER);
     g_signal_connect(gh_btn, "clicked", G_CALLBACK(on_open_github_clicked), app);
-    adw_status_page_set_child(ADW_STATUS_PAGE(sp), gh_btn);
+    gtk_box_append(GTK_BOX(ab_btns), gh_btn);
+
+    GtkWidget *upd_btn = gtk_button_new();
+    GtkWidget *upd_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_append(GTK_BOX(upd_box), gtk_image_new_from_icon_name("gifanima-update-symbolic"));
+    gtk_box_append(GTK_BOX(upd_box), gtk_label_new(T(app, STR_BTN_CHECK_UPDATE)));
+    gtk_button_set_child(GTK_BUTTON(upd_btn), upd_box);
+    gtk_widget_add_css_class(upd_btn, "pill");
+    g_signal_connect(upd_btn, "clicked", G_CALLBACK(on_check_updates_clicked), app);
+    gtk_box_append(GTK_BOX(ab_btns), upd_btn);
+
+    adw_status_page_set_child(ADW_STATUS_PAGE(sp), ab_btns);
     return sp;
 }
 
@@ -1761,7 +2071,11 @@ static GtkWidget *build_launcher_content(AppState *app) {
     GtkWidget *btitle = gtk_label_new("gifanima");
     gtk_label_set_xalign(GTK_LABEL(btitle), 0.0f);
     gtk_widget_add_css_class(btitle, "gifanima-brand-title");
+#ifdef HAVE_GTK4_LAYER_SHELL
     GtkWidget *bsub = gtk_label_new(gtk_layer_is_supported() ? T(app, STR_BRAND_SUB_WAYLAND) : T(app, STR_BRAND_SUB_DESKTOP));
+#else
+    GtkWidget *bsub = gtk_label_new(g_getenv("WAYLAND_DISPLAY") ? T(app, STR_BRAND_SUB_WAYLAND) : T(app, STR_BRAND_SUB_DESKTOP));
+#endif
     gtk_label_set_xalign(GTK_LABEL(bsub), 0.0f);
     gtk_widget_add_css_class(bsub, "gifanima-brand-sub");
     gtk_box_append(GTK_BOX(bt), btitle);
@@ -1821,6 +2135,22 @@ static GtkWidget *build_launcher_content(AppState *app) {
     g_signal_connect(ghbtn, "clicked", G_CALLBACK(on_open_github_clicked), app);
     gtk_box_append(GTK_BOX(foot), ghbtn);
 
+    GtkWidget *updbtn = gtk_button_new();
+    GtkWidget *updrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_widget_set_halign(updrow, GTK_ALIGN_CENTER);
+    GtkWidget *updic = gtk_image_new_from_icon_name("gifanima-update-symbolic");
+    gtk_image_set_pixel_size(GTK_IMAGE(updic), 14);
+    gtk_box_append(GTK_BOX(updrow), updic);
+    gtk_box_append(GTK_BOX(updrow), gtk_label_new(T(app, STR_BTN_CHECK_UPDATE)));
+    gtk_button_set_child(GTK_BUTTON(updbtn), updrow);
+    gtk_widget_add_css_class(updbtn, "gifanima-update-btn");
+    if (app->update_available) gtk_widget_add_css_class(updbtn, "has-update");
+    gtk_widget_set_tooltip_text(updbtn, T(app, STR_UPD_CHECKING));
+    gtk_widget_set_hexpand(updbtn, TRUE);
+    g_signal_connect(updbtn, "clicked", G_CALLBACK(on_check_updates_clicked), app);
+    app->update_btn = updbtn;
+    gtk_box_append(GTK_BOX(foot), updbtn);
+
     GtkWidget *qbtn = gtk_button_new();
     GtkWidget *qrow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_halign(qrow, GTK_ALIGN_CENTER);
@@ -1847,6 +2177,7 @@ static GtkWidget *build_launcher_content(AppState *app) {
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(right), hbar);
 
     app->view_stack = ADW_VIEW_STACK(adw_view_stack_new());
+    adw_view_stack_set_enable_transitions(app->view_stack, TRUE);
     adw_view_stack_add_named(app->view_stack, build_active_page(app), "active");
     adw_view_stack_add_named(app->view_stack, build_library_page(app), "library");
     adw_view_stack_add_named(app->view_stack, build_online_page(app), "online");
@@ -1886,6 +2217,7 @@ void launcher_rebuild_ui(AppState *app) {
     clear_flow_and_previews(NULL, app->library_previews);
     clear_flow_and_previews(NULL, app->online_previews);
     app->active_flow = app->library_flow = app->online_flow = NULL;
+    app->idle_switch_row = app->update_btn = NULL;
     app->online_pills_source = -1;
     app->library_loaded = false;
 

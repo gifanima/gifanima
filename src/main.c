@@ -61,8 +61,15 @@ static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer u
     }
     if (n > 0) {
         buf[n] = '\0';
-        if (strstr(buf, "CHANGED") && !app->reload_timer_id) {
-            app->reload_timer_id = g_timeout_add(360, delayed_reload_cb, app);
+        const char *cp = strstr(buf, "CHANGED");
+        if (cp) {
+            int idle = 0;
+            if (sscanf(cp, "CHANGED %d", &idle) == 1) {
+                app->idle_paused = (idle != 0);
+            }
+            if (!app->reload_timer_id) {
+                app->reload_timer_id = g_timeout_add(360, delayed_reload_cb, app);
+            }
         }
     }
     return G_SOURCE_CONTINUE;
@@ -184,6 +191,14 @@ static void load_css(AppState *app) {
 static char *g_opt_replace_local = NULL;
 static char *g_opt_replace_online = NULL;
 
+static void on_sys_dark_changed(GObject *obj, GParamSpec *p, gpointer ud) {
+    (void)obj; (void)p;
+    AppState *app = (AppState *)ud;
+    if (app && !app->quitting && app->settings.theme == THEME_SYSTEM) {
+        config_apply_theme(app);
+    }
+}
+
 static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
     (void)gtk_app;
     AppState *app = (AppState *)user_data;
@@ -193,7 +208,9 @@ static void on_activate(GtkApplication *gtk_app, gpointer user_data) {
         load_bundled_fonts_and_icons(app);
         config_apply_theme(app);
         load_css(app);
+        g_signal_connect(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(on_sys_dark_changed), app);
         launcher_build(app);
+        config_apply_theme(app);
         launcher_show(app);
 
         if (g_opt_replace_online && g_opt_replace_online[0]) {

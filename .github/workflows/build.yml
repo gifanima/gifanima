@@ -1,0 +1,75 @@
+name: Build Linux & Windows
+
+on:
+  push:
+    branches: [ main, "feat/**" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config wget file ca-certificates \
+            libwayland-dev wayland-protocols \
+            libsystemd-dev libcairo2-dev libpango1.0-dev \
+            libpng-dev zlib1g-dev libgif-dev \
+            libgtk-4-dev libadwaita-1-dev libgtk4-layer-shell-dev \
+            libsoup-3.0-dev libjson-glib-1.0-dev libfontconfig-dev
+
+      - name: Compile gifanima & gifanima-launcher
+        run: make -j"$(nproc)"
+
+      - name: Package AppImage
+        run: |
+          wget -qO appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          APPIMAGETOOL="$PWD/appimagetool-x86_64.AppImage" bash packaging/build-appimage.sh
+          ls -lh gifanima-x86_64.AppImage
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: gifanima-linux-appimage
+          path: gifanima-x86_64.AppImage
+          if-no-files-found: error
+
+  windows-exe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
+
+      - name: Compile gifanima.exe (static MinGW)
+        run: |
+          cd windows
+          windres -i gifanima.rc -o gifanima_res.o
+          g++ -O2 -std=c++17 -Wall -Wextra -municode -mwindows -static -s \
+            gifanima_win.cpp gifanima_res.o -o ../gifanima.exe \
+            -lgdiplus -lwinhttp -ldwmapi -lcomctl32 -lcomdlg32 -lshell32 \
+            -lshlwapi -lole32 -luuid -ladvapi32 -lmsimg32 -lgdi32 -luser32
+          ls -lh ../gifanima.exe
+
+      - name: Upload Windows EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: gifanima-windows-exe
+          path: gifanima.exe
+          if-no-files-found: error
