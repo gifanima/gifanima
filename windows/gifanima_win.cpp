@@ -4625,20 +4625,22 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         wchar_t msg[256];
                         swprintf_s(msg, TW(STR_UPD_AVAILABLE).c_str(), verW.c_str());
                         show_toast(msg);
-                        std::thread([asset_url, asset_name]() {
+                        std::string dl_url = asset_url;
+                        std::string dl_name = asset_name;
+                        std::thread([dl_url, dl_name]() {
                             std::vector<uint8_t> data;
-                            bool dlok = http_get_bytes(asset_url, data, 64 * 1024 * 1024);
+                            bool dlok = http_get_bytes(dl_url, data, 64 * 1024 * 1024);
                             std::wstring dst;
                             if (dlok) {
                                 std::wstring dl = get_downloads_dir();
-                                dst = dl + L"\\" + utf8_to_wide(asset_name);
+                                dst = dl + L"\\" + utf8_to_wide(dl_name);
                                 FILE *fp = _wfopen(dst.c_str(), L"wb");
                                 if (fp) { fwrite(data.data(), 1, data.size(), fp); fclose(fp); }
                                 else dlok = false;
                             }
                             HWND tgt = G.launcher_atomic.load();
                             if (!G.quitting.load() && tgt) {
-                                auto *u = new std::tuple<bool, std::string, std::wstring>(dlok, asset_name, dst);
+                                auto *u = new std::tuple<bool, std::string, std::wstring>(dlok, dl_name, dst);
                                 if (!PostMessageW(tgt, WM_APP_UPDATE_DL, 0, (LPARAM)u)) delete u;
                             }
                         }).detach();
