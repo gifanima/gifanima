@@ -5,18 +5,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <unistd.h>
 
 struct _SdTray {
     sd_bus *bus;
     sd_bus_slot *sni_slot;
     sd_bus_slot *menu_slot;
+    sd_bus_slot *watcher_slot;
     char *bus_name;
     char *icon_theme_path;
     uint8_t *argb_icon;
     int icon_w, icon_h;
     uint32_t menu_rev;
+    bool enabled;
     bool registered;
+    bool watcher_confirmed;
+    bool register_inflight;
     SdTrayCallbacks cbs;
     void *ctx;
 };
@@ -101,7 +106,7 @@ static int sni_get_str(sd_bus *bus, const char *path, const char *iface, const c
     if (strcmp(prop, "Status") == 0) return sd_bus_message_append(reply, "s", "Active");
     if (strcmp(prop, "IconThemePath") == 0)
         return sd_bus_message_append(reply, "s", t->icon_theme_path ? t->icon_theme_path : "");
-    return 0;
+    return -ENOENT;
 }
 
 static int sni_get_bool(sd_bus *bus, const char *path, const char *iface, const char *prop,
@@ -335,32 +340,99 @@ static const sd_bus_vtable menu_vtable[] = {
     SD_BUS_VTABLE_END
 };
 
+static int on_register_reply(sd_bus_message *reply, void *ud, sd_bus_error *err) {
+    (void)err;
+    SdTray *t = ud;
+    t->register_inflight = false;
+    if (sd_bus_message_is_method_error(reply, NULL)) {
+        t->watcher_confirmed = false;
+    } else {
+        t->watcher_confirmed = true;
+    }
+    return 0;
+}
+
+static void call_register_watcher(SdTray *t) {
+    if (!t || !t->bus || !t->registered || !t->bus_name || t->register_inflight) return;
+    t->register_inflight = true;
+    int r = sd_bus_call_method_async(t->bus, NULL,
+                                     "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                                     "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
+                                     on_register_reply, t, "s", t->bus_name);
+    if (r < 0) {
+        t->register_inflight = false;
+        t->watcher_confirmed = false;
+    } else {
+        sd_bus_emit_signal(t->bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewIcon", "");
+        sd_bus_flush(t->bus);
+    }
+}
+
+static int on_name_owner_changed(sd_bus_message *m, void *ud, sd_bus_error *err) {
+    (void)err;
+    SdTray *t = ud;
+    const char *name = NULL, *old_owner = NULL, *new_owner = NULL;
+    if (sd_bus_message_read(m, "sss", &name, &old_owner, &new_owner) >= 0 &&
+        name && strcmp(name, "org.kde.StatusNotifierWatcher") == 0) {
+        if (new_owner && new_owner[0]) {
+            t->watcher_confirmed = false;
+            t->register_inflight = false;
+            if (t->enabled && t->registered) {
+                call_register_watcher(t);
+            }
+        } else {
+            t->watcher_confirmed = false;
+        }
+    }
+    return 0;
+}
+
 static void register_sni(SdTray *t) {
-    if (!t || t->registered) return;
+    if (!t) return;
+    t->enabled = true;
+    if (t->registered) {
+        if (!t->watcher_confirmed) call_register_watcher(t);
+        return;
+    }
     if (!t->bus && sd_bus_open_user(&t->bus) < 0) return;
-    if (sd_bus_add_object_vtable(t->bus, &t->sni_slot, "/StatusNotifierItem",
+    if (!t->sni_slot && sd_bus_add_object_vtable(t->bus, &t->sni_slot, "/StatusNotifierItem",
                                  "org.kde.StatusNotifierItem", sni_vtable, t) < 0) return;
-    if (sd_bus_add_object_vtable(t->bus, &t->menu_slot, "/MenuBar",
+    if (!t->menu_slot && sd_bus_add_object_vtable(t->bus, &t->menu_slot, "/MenuBar",
                                  "com.canonical.dbusmenu", menu_vtable, t) < 0) return;
+    if (!t->watcher_slot) {
+        sd_bus_match_signal(t->bus, &t->watcher_slot,
+                            "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus", "NameOwnerChanged",
+                            on_name_owner_changed, t);
+    }
     if (!t->bus_name) {
         char buf[96];
         snprintf(buf, sizeof(buf), "org.kde.StatusNotifierItem-%d-1", (int)getpid());
         t->bus_name = strdup(buf);
     }
-    sd_bus_request_name(t->bus, t->bus_name, 0);
-    sd_bus_call_method_async(t->bus, NULL,
-                             "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-                             "org.kde.StatusNotifierWatcher", "RegisterStatusNotifierItem",
-                             NULL, NULL, "s", t->bus_name);
-    sd_bus_emit_signal(t->bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewIcon", "");
-    sd_bus_flush(t->bus);
+    int nr = sd_bus_request_name(t->bus, t->bus_name, 0);
+    if (nr < 0) {
+        /* Fallback unique name if collision occurred */
+        char buf[96];
+        snprintf(buf, sizeof(buf), "org.kde.StatusNotifierItem-%d-2", (int)getpid());
+        free(t->bus_name);
+        t->bus_name = strdup(buf);
+        sd_bus_request_name(t->bus, t->bus_name, 0);
+    }
     t->registered = true;
+    t->watcher_confirmed = false;
+    call_register_watcher(t);
 }
 
 static void unregister_sni(SdTray *t) {
-    if (!t || !t->registered) return;
-    if (t->sni_slot)  { sd_bus_slot_unref(t->sni_slot); t->sni_slot = NULL; }
-    if (t->menu_slot) { sd_bus_slot_unref(t->menu_slot); t->menu_slot = NULL; }
+    if (!t) return;
+    t->enabled = false;
+    t->watcher_confirmed = false;
+    t->register_inflight = false;
+    if (!t->registered) return;
+    if (t->watcher_slot) { sd_bus_slot_unref(t->watcher_slot); t->watcher_slot = NULL; }
+    if (t->sni_slot)     { sd_bus_slot_unref(t->sni_slot); t->sni_slot = NULL; }
+    if (t->menu_slot)    { sd_bus_slot_unref(t->menu_slot); t->menu_slot = NULL; }
     if (t->bus && t->bus_name) {
         sd_bus_release_name(t->bus, t->bus_name);
         sd_bus_flush(t->bus);
@@ -400,6 +472,15 @@ void sd_tray_set_enabled(SdTray *t, bool enabled) {
 int sd_tray_get_fd(SdTray *t) {
     if (!t || !t->bus || !t->registered) return -1;
     return sd_bus_get_fd(t->bus);
+}
+
+void sd_tray_ensure_registered(SdTray *t) {
+    if (!t || !t->enabled) return;
+    if (!t->registered) {
+        register_sni(t);
+    } else if (!t->watcher_confirmed) {
+        call_register_watcher(t);
+    }
 }
 
 void sd_tray_process(SdTray *t) {

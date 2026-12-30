@@ -1,4 +1,4 @@
-/* gifanima — Neutral Dark Obsidian UI + Soft Pink Accent + Bricolage Grotesque & Plus Jakarta Sans */
+/* gifanima — Material Design 3 (Sakura Pink) • Dark & Light Themes + Bricolage Grotesque & Plus Jakarta Sans */
 
 /* Transparent overlay window */
 window.gifanima-overlay,
@@ -18,26 +18,29 @@ window.gifanima-overlay > *,
     border: none;
 }
 
-/* Accent tokens — same neutral dark design, soft pink (#ff76b8) replacing teal */
+/* ==== Material 3 Dark Accent Tokens (default) ==== */
 :root {
-    --accent-color: #ff76b8;
+    --accent-color: #ff8cc2;
     --accent-bg-color: #e85d9f;
-    --accent-fg-color: #160911;
-    --pink-accent: #ff76b8;
+    --accent-fg-color: #240717;
+    --pink-accent: #ff8cc2;
 }
-@define-color accent_color #ff76b8;
+@define-color accent_color #ff8cc2;
 @define-color accent_bg_color #e85d9f;
-@define-color accent_fg_color #160911;
-@define-color pink_accent #ff76b8;
+@define-color accent_fg_color #240717;
+@define-color pink_accent #ff8cc2;
 
-/* Launcher surface hierarchy — exact neutral dark obsidian + animated blurred pink orb */
+/* ==== Launcher Surface Hierarchy — Dark M3 ==== */
 window.gifanima-launcher {
-    background-color: #08090e;
+    background-color: #0b0d13;
+    color: #f2eef1;
     font-family: "Plus Jakarta Sans", "Inter", "Noto Sans", sans-serif;
+    transition: background-color 220ms cubic-bezier(0.2, 0.0, 0, 1.0), color 180ms ease;
 }
 
 window.gifanima-launcher toolbarview,
 window.gifanima-launcher stack,
+window.gifanima-launcher viewstack,
 window.gifanima-launcher scrolledwindow,
 window.gifanima-launcher scrolledwindow > viewport,
 window.gifanima-launcher preferencespage,
@@ -49,21 +52,32 @@ window.gifanima-launcher .navigation-sidebar {
     box-shadow: none;
 }
 
-window.gifanima-launcher .boxed-list,
+window.gifanima-launcher .boxed-list {
+    background-color: rgba(20, 23, 34, 0.72);
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.22);
+}
+
 window.gifanima-launcher .boxed-list > row {
-    background-color: rgba(16, 19, 30, 0.72);
-    border-color: rgba(255, 255, 255, 0.08);
+    background-color: transparent;
+    border-color: rgba(255, 255, 255, 0.065);
+    transition: background-color 160ms cubic-bezier(0.2, 0.0, 0, 1.0);
+}
+
+window.gifanima-launcher .boxed-list > row:hover {
+    background-color: rgba(255, 140, 194, 0.055);
 }
 
 .gifanima-sidebar {
-    background-color: rgba(10, 12, 19, 0.56);
-    border-right: 1px solid rgba(255, 255, 255, 0.07);
-    min-width: 232px;
+    background-color: rgba(13, 15, 22, 0.62);
+    border-right: 1px solid rgba(255, 255, 255, 0.075);
+    min-width: 238px;
 }
 
 .gifanima-brand-title {
     font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Inter", sans-serif;
-    font-size: 20px;
+    font-size: 21px;
     font-weight: 700;
     letter-spacing: -0.03em;
 }
@@ -71,30 +85,33 @@ window.gifanima-launcher .boxed-list > row {
 .gifanima-brand-sub {
     font-family: "Plus Jakarta Sans", "Inter", sans-serif;
     font-size: 11px;
-    color: @pink_accent;
+    color: #ff8cc2;
     opacity: 0.94;
     font-weight: 600;
-    letter-spacing: 0.01em;
+    letter-spacing: 0.015em;
 }
 
+/* M3 Navigation Drawer Pill Rows */
 .gifanima-nav-row {
-    border-radius: 11px;
-    margin: 2px 10px;
-    padding: 3px 6px;
+    border-radius: 999px;
+    margin: 2px 12px;
+    padding: 3px 10px;
     font-family: "Plus Jakarta Sans", "Inter", sans-serif;
     font-weight: 600;
     font-size: 13.5px;
-    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-    border-left: 3px solid transparent;
+    transition: background-color 180ms cubic-bezier(0.2, 0.0, 0, 1.0),
+                color 160ms ease,
+                border-color 180ms ease;
+    border: 1px solid transparent;
 }
 
 .gifanima-nav-row image {
-    opacity: 0.82;
-    transition: opacity 140ms ease;
+    opacity: 0.78;
+    transition: opacity 160ms ease, color 160ms ease;
 }
 
 .gifanima-nav-row:hover {
-    background-color: rgba(255, 255, 255, 0.045);
+    background-color: rgba(255, 255, 255, 0.06);
 }
 
 .gifanima-nav-row:hover image {
@@ -102,67 +119,116 @@ window.gifanima-launcher .boxed-list > row {
 }
 
 .gifanima-nav-row:selected {
-    background-color: alpha(@accent_color, 0.16);
-    border-left: 3px solid @pink_accent;
-    color: @accent_color;
+    background-color: rgba(255, 118, 184, 0.17);
+    border-color: rgba(255, 140, 194, 0.24);
+    color: #ffb1d5;
 }
 
 .gifanima-nav-row:selected image {
     opacity: 1.0;
-    color: @pink_accent;
+    color: #ff8cc2;
+}
+
+/* M3 Buttons */
+window.gifanima-launcher button.suggested-action {
+    background: linear-gradient(135deg, #e85d9f, #ff82bd);
+    color: #1f0614;
+    border: none;
+    border-radius: 999px;
+    font-weight: 700;
+    box-shadow: 0 4px 14px rgba(232, 93, 159, 0.28);
+    transition: filter 160ms ease, box-shadow 180ms cubic-bezier(0.2, 0.0, 0, 1.0);
+}
+
+window.gifanima-launcher button.suggested-action:hover {
+    filter: brightness(1.07);
+    box-shadow: 0 6px 18px rgba(255, 118, 184, 0.36);
+}
+
+window.gifanima-launcher button.suggested-action:active {
+    filter: brightness(0.95);
 }
 
 .gifanima-github-btn {
-    background-color: rgba(255, 255, 255, 0.045);
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 10px;
-    padding: 6px 10px;
+    background-color: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.095);
+    border-radius: 999px;
+    padding: 6px 12px;
     font-weight: 600;
     font-size: 12.5px;
-    transition: background-color 140ms ease, border-color 140ms ease;
+    transition: background-color 180ms cubic-bezier(0.2, 0.0, 0, 1.0), border-color 180ms ease;
 }
 
 .gifanima-github-btn:hover {
-    background-color: alpha(@accent_color, 0.14);
-    border-color: alpha(@accent_color, 0.38);
+    background-color: rgba(255, 118, 184, 0.14);
+    border-color: rgba(255, 140, 194, 0.36);
+}
+
+.gifanima-update-btn {
+    background-color: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    opacity: 0.72;
+    transition: opacity 160ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+
+.gifanima-update-btn:hover {
+    opacity: 1.0;
+    background-color: rgba(255, 118, 184, 0.12);
+    border-color: rgba(255, 140, 194, 0.30);
+}
+
+.gifanima-update-btn.has-update {
+    opacity: 1.0;
+    color: #ff9bc9;
+    background-color: rgba(255, 118, 184, 0.16);
+    border-color: rgba(255, 140, 194, 0.42);
 }
 
 .gifanima-page-title {
     font-family: "Bricolage Grotesque", "Plus Jakarta Sans", "Inter", sans-serif;
-    font-size: 25px;
+    font-size: 26px;
     font-weight: 700;
     letter-spacing: -0.03em;
 }
 
 .gifanima-page-subtitle {
     font-size: 13px;
-    opacity: 0.62;
+    opacity: 0.66;
 }
 
+/* M3 Cards — translucent glass layers over sakura ambient orb */
 .gifanima-card {
-    background-color: rgba(18, 21, 33, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 14px;
+    background-color: rgba(20, 23, 34, 0.76);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    border-radius: 20px;
     padding: 12px;
-    transition: border-color 120ms ease, background-color 120ms ease;
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24);
+    transition: border-color 180ms cubic-bezier(0.2, 0.0, 0, 1.0),
+                background-color 180ms cubic-bezier(0.2, 0.0, 0, 1.0),
+                box-shadow 180ms cubic-bezier(0.2, 0.0, 0, 1.0);
 }
 
 .gifanima-card:hover {
-    background-color: rgba(24, 28, 42, 0.88);
-    border-color: alpha(@accent_color, 0.48);
+    background-color: rgba(28, 32, 47, 0.86);
+    border-color: rgba(255, 140, 194, 0.44);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.30);
 }
 
 .gifanima-thumb-well {
     background-image:
-        linear-gradient(45deg, alpha(@window_fg_color, 0.045) 25%, transparent 25%),
-        linear-gradient(-45deg, alpha(@window_fg_color, 0.045) 25%, transparent 25%),
-        linear-gradient(45deg, transparent 75%, alpha(@window_fg_color, 0.045) 75%),
-        linear-gradient(-45deg, transparent 75%, alpha(@window_fg_color, 0.045) 75%);
+        linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-    background-color: alpha(@window_bg_color, 0.55);
-    border-radius: 10px;
-    border: 1px solid alpha(@window_fg_color, 0.06);
+    background-color: rgba(10, 12, 18, 0.56);
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.065);
 }
 
 .gifanima-card-title {
@@ -172,53 +238,61 @@ window.gifanima-launcher .boxed-list > row {
 
 .gifanima-card-meta {
     font-size: 11px;
-    opacity: 0.58;
+    opacity: 0.62;
 }
 
 .gifanima-badge {
     font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.03em;
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.09);
-    color: @window_fg_color;
+    background-color: rgba(255, 255, 255, 0.09);
+    color: inherit;
 }
 
 .gifanima-badge-accent {
-    background-color: alpha(@accent_color, 0.18);
-    color: @accent_color;
+    background-color: rgba(255, 118, 184, 0.18);
+    color: #ffa2ce;
 }
 
 .gifanima-badge-warn {
-    background-color: alpha(#f6ad55, 0.18);
+    background-color: rgba(246, 173, 85, 0.18);
     color: #f6ad55;
 }
 
 .gifanima-badge-muted {
-    background-color: alpha(@window_fg_color, 0.08);
-    opacity: 0.72;
+    background-color: rgba(255, 255, 255, 0.08);
+    opacity: 0.78;
 }
 
 .gifanima-pill-btn {
     border-radius: 999px;
-    padding: 4px 12px;
+    padding: 4px 13px;
     font-size: 12px;
     font-weight: 500;
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    background-color: rgba(255, 255, 255, 0.045);
+    transition: background-color 160ms cubic-bezier(0.2, 0.0, 0, 1.0), border-color 160ms ease, color 160ms ease;
+}
+
+.gifanima-pill-btn:hover {
+    background-color: rgba(255, 255, 255, 0.09);
 }
 
 .gifanima-pill-btn.active {
-    background-color: alpha(@accent_color, 0.2);
-    color: @accent_color;
-    border: 1px solid alpha(@accent_color, 0.45);
+    background-color: rgba(255, 118, 184, 0.20);
+    color: #ffb1d5;
+    border-color: rgba(255, 140, 194, 0.48);
 }
 
 .gifanima-stat-pill {
-    padding: 6px 12px;
+    padding: 6px 13px;
     border-radius: 999px;
-    background-color: alpha(@window_fg_color, 0.05);
-    border: 1px solid alpha(@window_fg_color, 0.07);
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     font-size: 12px;
+    font-weight: 600;
 }
 
 .gifanima-empty-icon {
@@ -226,22 +300,219 @@ window.gifanima-launcher .boxed-list > row {
 }
 
 .gifanima-drop-banner {
-    background-color: alpha(@accent_color, 0.08);
-    border: 1px solid alpha(@accent_color, 0.22);
-    border-radius: 12px;
+    background-color: rgba(255, 118, 184, 0.09);
+    border: 1px solid rgba(255, 140, 194, 0.24);
+    border-radius: 14px;
     padding: 10px 14px;
 }
 
 popover.gifanima-menu > contents {
-    border-radius: 12px;
+    border-radius: 18px;
     padding: 8px;
 }
 
-scale trough highlight {
+window.gifanima-launcher entry {
+    border-radius: 999px;
+    background-color: rgba(20, 23, 34, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    padding: 4px 12px;
+    transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+window.gifanima-launcher entry:focus-within {
+    border-color: rgba(255, 140, 194, 0.65);
+    background-color: rgba(26, 30, 44, 0.86);
+}
+
+window.gifanima-launcher switch {
+    border-radius: 999px;
+    transition: background-color 180ms cubic-bezier(0.2, 0.0, 0, 1.0);
+}
+
+window.gifanima-launcher switch:checked {
     background-color: #e85d9f;
 }
 
-scale slider {
-    background-color: #ff76b8;
+scale trough {
     border-radius: 999px;
+    min-height: 4px;
+}
+
+scale trough highlight {
+    background: linear-gradient(90deg, #e85d9f, #ff8cc2);
+    border-radius: 999px;
+}
+
+scale slider {
+    background-color: #ff8cc2;
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    transition: transform 140ms cubic-bezier(0.2, 0.0, 0, 1.0);
+}
+
+/* ==== Material 3 LIGHT THEME (Sakura Blossom) ==== */
+window.gifanima-launcher.gifanima-light {
+    --accent-color: #b8296f;
+    --accent-bg-color: #c9347d;
+    --accent-fg-color: #ffffff;
+    --pink-accent: #b8296f;
+    background-color: #fff6fa;
+    color: #21181d;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-sidebar {
+    background-color: rgba(255, 242, 248, 0.72);
+    border-right: 1px solid rgba(90, 30, 60, 0.095);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-brand-sub {
+    color: #b8296f;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-nav-row {
+    color: #46353f;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-nav-row:hover {
+    background-color: rgba(184, 41, 111, 0.07);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-nav-row:selected {
+    background-color: rgba(184, 41, 111, 0.14);
+    border-color: rgba(184, 41, 111, 0.22);
+    color: #9e1f5d;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-nav-row:selected image {
+    color: #b8296f;
+}
+
+window.gifanima-launcher.gifanima-light button.suggested-action {
+    background: linear-gradient(135deg, #c22e77, #e5599a);
+    color: #ffffff;
+    box-shadow: 0 4px 14px rgba(184, 41, 111, 0.24);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-github-btn {
+    background-color: rgba(255, 255, 255, 0.65);
+    border-color: rgba(90, 30, 60, 0.13);
+    color: #3a2933;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-github-btn:hover {
+    background-color: rgba(184, 41, 111, 0.10);
+    border-color: rgba(184, 41, 111, 0.34);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-update-btn {
+    border-color: rgba(90, 30, 60, 0.11);
+    color: #4d3a45;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-update-btn.has-update {
+    color: #9e1f5d;
+    background-color: rgba(184, 41, 111, 0.13);
+    border-color: rgba(184, 41, 111, 0.38);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-card {
+    background-color: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(90, 30, 60, 0.095);
+    box-shadow: 0 6px 20px rgba(120, 40, 80, 0.075);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-card:hover {
+    background-color: rgba(255, 255, 255, 0.96);
+    border-color: rgba(184, 41, 111, 0.42);
+    box-shadow: 0 10px 26px rgba(120, 40, 80, 0.12);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-thumb-well {
+    background-image:
+        linear-gradient(45deg, rgba(110, 50, 80, 0.055) 25%, transparent 25%),
+        linear-gradient(-45deg, rgba(110, 50, 80, 0.055) 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, rgba(110, 50, 80, 0.055) 75%),
+        linear-gradient(-45deg, transparent 75%, rgba(110, 50, 80, 0.055) 75%);
+    background-color: rgba(252, 240, 246, 0.82);
+    border-color: rgba(90, 30, 60, 0.08);
+}
+
+window.gifanima-launcher.gifanima-light .boxed-list {
+    background-color: rgba(255, 255, 255, 0.82);
+    border-color: rgba(90, 30, 60, 0.10);
+    box-shadow: 0 4px 18px rgba(120, 40, 80, 0.06);
+}
+
+window.gifanima-launcher.gifanima-light .boxed-list > row {
+    border-color: rgba(90, 30, 60, 0.07);
+}
+
+window.gifanima-launcher.gifanima-light .boxed-list > row:hover {
+    background-color: rgba(184, 41, 111, 0.045);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-badge {
+    background-color: rgba(90, 30, 60, 0.075);
+    color: #3a2933;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-badge-accent {
+    background-color: rgba(184, 41, 111, 0.14);
+    color: #9e1f5d;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-badge-warn {
+    background-color: rgba(217, 119, 6, 0.14);
+    color: #b45309;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-badge-muted {
+    background-color: rgba(90, 30, 60, 0.07);
+    color: #5d4a54;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-pill-btn {
+    border-color: rgba(90, 30, 60, 0.11);
+    background-color: rgba(255, 255, 255, 0.72);
+    color: #46353f;
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-pill-btn:hover {
+    background-color: rgba(255, 240, 246, 0.96);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-pill-btn.active {
+    background-color: rgba(184, 41, 111, 0.15);
+    color: #9e1f5d;
+    border-color: rgba(184, 41, 111, 0.45);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-stat-pill {
+    background-color: rgba(255, 255, 255, 0.78);
+    border-color: rgba(90, 30, 60, 0.10);
+    color: #3a2933;
+}
+
+window.gifanima-launcher.gifanima-light entry {
+    background-color: rgba(255, 255, 255, 0.85);
+    border-color: rgba(90, 30, 60, 0.14);
+    color: #21181d;
+}
+
+window.gifanima-launcher.gifanima-light entry:focus-within {
+    border-color: #c22e77;
+    background-color: #ffffff;
+}
+
+window.gifanima-launcher.gifanima-light switch:checked {
+    background-color: #c22e77;
+}
+
+window.gifanima-launcher.gifanima-light scale trough highlight {
+    background: linear-gradient(90deg, #b8296f, #e85d9f);
+}
+
+window.gifanima-launcher.gifanima-light scale slider {
+    background-color: #c22e77;
 }

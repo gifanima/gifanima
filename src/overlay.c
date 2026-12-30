@@ -146,10 +146,12 @@ static void overlay_update_geometry(OverlayItem *item) {
     gtk_widget_set_size_request(item->area, w, h);
     gtk_window_set_default_size(GTK_WINDOW(item->window), w, h);
 
+#ifdef HAVE_GTK4_LAYER_SHELL
     if (item->using_layer_shell) {
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_LEFT, item->x);
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_TOP, item->y);
     }
+#endif
     gtk_widget_queue_draw(item->area);
 }
 
@@ -530,10 +532,12 @@ static void drag_apply_hypr(OverlayItem *item) {
 
     item->x = nx;
     item->y = ny;
+#ifdef HAVE_GTK4_LAYER_SHELL
     if (item->using_layer_shell && item->window) {
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_LEFT, item->x);
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_TOP, item->y);
     }
+#endif
 }
 
 static gboolean drag_hypr_poll(gpointer user_data) {
@@ -598,10 +602,12 @@ static void on_drag_update(GtkGestureDrag *g, double ox, double oy, gpointer use
 
     item->x = CLAMP(item->x + dx, -w + 32, sw - 32);
     item->y = CLAMP(item->y + dy, -h + 32, sh - 32);
+#ifdef HAVE_GTK4_LAYER_SHELL
     if (item->using_layer_shell && item->window) {
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_LEFT, item->x);
         gtk_layer_set_margin(GTK_WINDOW(item->window), GTK_LAYER_SHELL_EDGE_TOP, item->y);
     }
+#endif
 }
 
 static void on_drag_end(GtkGestureDrag *g, double ox, double oy, gpointer user_data) {
@@ -662,6 +668,7 @@ void overlay_spawn(OverlayItem *item) {
     gtk_window_set_title(GTK_WINDOW(win), "gifanima-overlay");
     gtk_widget_add_css_class(win, "gifanima-overlay");
 
+#ifdef HAVE_GTK4_LAYER_SHELL
     item->using_layer_shell = gtk_layer_is_supported();
     if (item->using_layer_shell) {
         gtk_layer_init_for_window(GTK_WINDOW(win));
@@ -677,6 +684,9 @@ void overlay_spawn(OverlayItem *item) {
         gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, item->x);
         gtk_layer_set_margin(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, item->y);
     }
+#else
+    item->using_layer_shell = false;
+#endif
 
     GtkWidget *area = gtk_drawing_area_new();
     gtk_widget_add_css_class(area, "gifanima-overlay-box");
@@ -711,11 +721,15 @@ void overlay_spawn(OverlayItem *item) {
 }
 
 void overlay_reapply_layer(OverlayItem *item) {
+#ifdef HAVE_GTK4_LAYER_SHELL
     if (!item || !item->window || !item->using_layer_shell) return;
     gtk_layer_set_layer(GTK_WINDOW(item->window),
                         item->app->settings.always_on_top
                             ? GTK_LAYER_SHELL_LAYER_OVERLAY
                             : GTK_LAYER_SHELL_LAYER_BOTTOM);
+#else
+    (void)item;
+#endif
 }
 
 void overlay_destroy_window(OverlayItem *item) {

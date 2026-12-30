@@ -23,5 +23,6 @@ void    sd_tray_set_enabled(SdTray *t, bool enabled);
 int     sd_tray_get_fd(SdTray *t);
 void    sd_tray_process(SdTray *t);
 void    sd_tray_refresh(SdTray *t);
+void    sd_tray_ensure_registered(SdTray *t);
 
 #endif

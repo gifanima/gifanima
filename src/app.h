@@ -3,7 +3,9 @@
 
 #include <gtk/gtk.h>
 #include <adwaita.h>
+#ifdef HAVE_GTK4_LAYER_SHELL
 #include <gtk4-layer-shell.h>
+#endif
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 #include <cairo.h>
@@ -12,8 +14,9 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.6.0"
+#define APP_VERSION     "2.7.0"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
+#define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
 /* ---- Shared String Helper ---- */
 char *safe_utf8_dup(const char *s, const char *fallback);
@@ -70,6 +73,7 @@ typedef struct {
     bool tray_enabled;         /* Default: true */
     bool start_minimized;      /* Default: false */
     bool always_on_top;        /* Default: true (overlay layer) */
+    bool idle_mode;            /* Default: false (pause on focused/maximized window when not always_on_top) */
     bool lock_new_gifs;        /* Default: false */
     bool restore_session;      /* Default: true */
     bool autostart;            /* Default: false */
@@ -221,7 +225,15 @@ struct _AppState {
     GPtrArray *overlays; /* OverlayItem* */
     bool all_hidden;
     bool all_paused;
+    bool idle_paused;
     guint save_timer_id;
+
+    /* Settings widgets requiring live sensitivity updates */
+    GtkWidget *idle_switch_row;
+    GtkWidget *update_btn;
+    bool update_checking;
+    bool update_available;
+    bool effective_light;
 
     /* Replace target */
     char *replace_target_id;
@@ -268,7 +280,9 @@ void config_load(AppState *app);
 void config_save(AppState *app);
 void config_schedule_save(AppState *app);
 void config_apply_theme(AppState *app);
+bool config_is_effective_light(AppState *app);
 void config_apply_autostart(AppState *app);
+char *config_copy_to_downloads(const char *src_path, const char *preferred_name, GError **error);
 char *config_copy_to_library(AppState *app, const char *src_path, const char *preferred_name, GError **error);
 GPtrArray *config_scan_library(AppState *app);
 void config_get_screen_size(int *out_w, int *out_h);

@@ -12,8 +12,15 @@ DAEMON_SRC := src/daemon/daemon.c \
               build/proto/wlr-layer-shell-unstable-v1-protocol.c
 
 # ---- 2. On-demand modern GTK4 + libadwaita launcher (exits completely when closed -> 0 MB RAM) ----
-LAUNCHER_DEPS := gtk4 libadwaita-1 gtk4-layer-shell-0 libsoup-3.0 json-glib-1.0 libpng zlib cairo gdk-pixbuf-2.0 fontconfig
-LAUNCHER_CFLAGS := -O2 -Wall -Wextra -std=gnu11 -Isrc $(shell pkg-config --cflags $(LAUNCHER_DEPS))
+HAS_GTK4_LAYER_SHELL := $(shell pkg-config --exists gtk4-layer-shell-0 && echo 1 || echo 0)
+LAUNCHER_DEPS := gtk4 libadwaita-1 libsoup-3.0 json-glib-1.0 libpng zlib cairo gdk-pixbuf-2.0 fontconfig
+ifeq ($(HAS_GTK4_LAYER_SHELL),1)
+LAUNCHER_DEPS += gtk4-layer-shell-0
+LAUNCHER_EXTRA_FLAGS := -DHAVE_GTK4_LAYER_SHELL
+else
+LAUNCHER_EXTRA_FLAGS :=
+endif
+LAUNCHER_CFLAGS := -O2 -Wall -Wextra -std=gnu11 -Isrc $(LAUNCHER_EXTRA_FLAGS) $(shell pkg-config --cflags $(LAUNCHER_DEPS))
 LAUNCHER_LDFLAGS := $(shell pkg-config --libs $(LAUNCHER_DEPS)) -lgif -lm
 
 LAUNCHER_SRC := src/main.c \

@@ -182,6 +182,24 @@ typedef enum {
     STR_DLG_REPLACE_TITLE,
     STR_DLG_FILTER,
 
+    STR_SET_IDLE,
+    STR_SET_IDLE_SUB,
+    STR_SET_IDLE_DISABLED_SUB,
+    STR_BADGE_IDLE,
+    STR_ACTIVE_IDLE_TAG,
+
+    STR_BTN_CHECK_UPDATE,
+    STR_UPD_CHECKING,
+    STR_UPD_UP_TO_DATE,
+    STR_UPD_AVAILABLE,
+    STR_UPD_DOWNLOADING,
+    STR_UPD_DONE,
+    STR_UPD_FAIL,
+
+    STR_TT_DOWNLOAD_GIF,
+    STR_TOAST_DL_PC_OK,
+    STR_TOAST_DL_PC_FAIL,
+
     STR_COUNT
 } StrId;
 
@@ -261,8 +279,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Outros formatos são filtrados para manter leveza e transparência.",
         "As preferências são salvas em %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Versão 2.6.0 • Motor Wayland de baixo consumo + AppImage Linux\nGIFs animados transparentes, modo Desktop ou Overlay.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.",
-        "Versão 2.6.0 • Executável nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes no desktop ou acima das janelas.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red e LofiBot.",
+        "Versão 2.7.0 • Motor Wayland de baixo consumo + AppImage Linux\nGIFs animados transparentes, modo Desktop ou Overlay.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs e Kawaii.red.",
+        "Versão 2.7.0 • Executável nativo Win32 + GDI+ + WinHTTP\nGIFs animados transparentes no desktop ou acima das janelas.\n\n6 Fontes: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red e LofiBot.",
         "Abrir repositório no GitHub",
         "Tocar", "Pausar", "Travado", "Travar", "Topo", "Fundo", "Espelhar",
         "Tamanho", "Opacidade", "Velocidade", "Centralizar",
@@ -279,7 +297,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Modo: Sobrepor todas as janelas", "Modo: Apenas na área de trabalho",
         "Não foi possível conectar ao servidor", "Idioma atualizado",
         "Selecionar GIF ou APNG animado", "Substituir por GIF ou APNG animado",
-        "GIF e APNG animados (*.gif, *.apng, *.png)"
+        "GIF e APNG animados (*.gif, *.apng, *.png)",
+        "Modo ocioso", "Pausa GIFs automaticamente quando há uma janela focada ou maximizada",
+        "Desabilitado enquanto sobreposição em todas as janelas está ativa",
+        "OCIOSO", " • ocioso",
+        "Atualizações", "Procurando atualizações no GitHub...",
+        "Você já está na versão mais recente (v%s)", "Nova versão v%s encontrada! Baixando...",
+        "Baixando atualização do GitHub...", "Atualização salva em Downloads: %s",
+        "Não foi possível verificar atualizações",
+        "Baixar GIF para o computador", "GIF salvo em Downloads: %s", "Erro ao salvar GIF em Downloads"
     },
     /* ===== en ===== */
     {
@@ -321,8 +347,8 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Other formats are filtered out to keep memory low and transparency crisp.",
         "Settings are saved to %APPDATA%\\gifanima\\config.json",
         "gifanima",
-        "Version 2.6.0 • Low-RAM Wayland Engine + Linux AppImage\nTransparent animated GIFs in Desktop or Overlay mode.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs and Kawaii.red.",
-        "Version 2.6.0 • Native Win32 + GDI+ + WinHTTP executable\nTransparent animated GIFs on desktop or above windows.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red and LofiBot.",
+        "Version 2.7.0 • Low-RAM Wayland Engine + Linux AppImage\nTransparent animated GIFs in Desktop or Overlay mode.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, LofiBot, OtakuGIFs and Kawaii.red.",
+        "Version 2.7.0 • Native Win32 + GDI+ + WinHTTP executable\nTransparent animated GIFs on desktop or above windows.\n\n6 Sources: Safebooru, Danbooru SFW, nekos.best, OtakuGIFs, Kawaii.red and LofiBot.",
         "Open repository on GitHub",
         "Play", "Pause", "Locked", "Lock", "Top", "Desk", "Flip",
         "Size", "Opacity", "Speed", "Center",
@@ -339,7 +365,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Mode: Always on top", "Mode: Desktop layer only",
         "Could not connect to server", "Language updated",
         "Select animated GIF or APNG", "Replace with animated GIF or APNG",
-        "Animated GIF and APNG (*.gif, *.apng, *.png)"
+        "Animated GIF and APNG (*.gif, *.apng, *.png)",
+        "Idle mode", "Automatically pauses GIFs when a window is focused or maximized",
+        "Disabled while always on top of all windows is enabled",
+        "IDLE", " • idle",
+        "Updates", "Checking GitHub for updates...",
+        "You are on the latest version (v%s)", "Update v%s found! Downloading...",
+        "Downloading update from GitHub...", "Update saved to Downloads: %s",
+        "Could not check for updates",
+        "Download GIF to computer", "GIF saved to Downloads: %s", "Failed to save GIF to Downloads"
     },
     /* ===== es ===== */
     {
@@ -399,7 +433,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Modo: Siempre encima", "Modo: Solo escritorio",
         "No se pudo conectar al servidor", "Idioma actualizado",
         "Seleccionar GIF o APNG animado", "Reemplazar con GIF o APNG animado",
-        "GIF y APNG animados (*.gif, *.apng, *.png)"
+        "GIF y APNG animados (*.gif, *.apng, *.png)",
+        "Modo inactivo", "Pausa los GIFs automáticamente cuando hay una ventana enfocada o maximizada",
+        "Deshabilitado mientras siempre encima está activo",
+        "INACTIVO", " • inactivo",
+        "Actualizaciones", "Buscando actualizaciones en GitHub...",
+        "Ya tienes la última versión (v%s)", "Nueva versión v%s encontrada! Descargando...",
+        "Descargando actualización de GitHub...", "Actualización guardada en Descargas: %s",
+        "No se pudo verificar actualizaciones",
+        "Descargar GIF al equipo", "GIF guardado en Descargas: %s", "Error al guardar GIF en Descargas"
     },
     /* ===== fr ===== */
     {
@@ -459,7 +501,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Mode : Toujours au-dessus", "Mode : Bureau seul",
         "Connexion au serveur impossible", "Langue mise à jour",
         "Choisir un GIF ou APNG animé", "Remplacer par un GIF ou APNG animé",
-        "GIF et APNG animés (*.gif, *.apng, *.png)"
+        "GIF et APNG animés (*.gif, *.apng, *.png)",
+        "Mode inactif", "Met en pause automatiquement lorsqu'une fenêtre est active ou maximisée",
+        "Désactivé tant que toujours au-dessus est actif",
+        "INACTIF", " • inactif",
+        "Mises à jour", "Recherche de mises à jour sur GitHub...",
+        "Vous avez la dernière version (v%s)", "Nouvelle version v%s trouvée ! Téléchargement...",
+        "Téléchargement depuis GitHub...", "Mise à jour enregistrée dans Téléchargements : %s",
+        "Impossible de vérifier les mises à jour",
+        "Télécharger le GIF sur l'ordinateur", "GIF enregistré dans Téléchargements : %s", "Erreur lors de l'enregistrement"
     },
     /* ===== de ===== */
     {
@@ -519,7 +569,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Modus: Immer oben", "Modus: Nur Desktop",
         "Verbindung fehlgeschlagen", "Sprache aktualisiert",
         "Animiertes GIF oder APNG wählen", "Durch GIF oder APNG ersetzen",
-        "Animierte GIF & APNG (*.gif, *.apng, *.png)"
+        "Animierte GIF & APNG (*.gif, *.apng, *.png)",
+        "Leerlaufmodus", "Pausiert GIFs automatisch, wenn ein Fenster fokussiert oder maximiert ist",
+        "Deaktiviert, solange Immer im Vordergrund aktiv ist",
+        "LEERLAUF", " • inaktiv",
+        "Updates", "Suche auf GitHub nach Updates...",
+        "Du hast die neueste Version (v%s)", "Update v%s gefunden! Wird geladen...",
+        "Lade Update von GitHub...", "Update gespeichert in Downloads: %s",
+        "Updates konnten nicht geprüft werden",
+        "GIF auf Computer herunterladen", "GIF in Downloads gespeichert: %s", "Speichern fehlgeschlagen"
     },
     /* ===== it ===== */
     {
@@ -579,7 +637,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Modalità: Sempre sopra", "Modalità: Solo desktop",
         "Connessione fallita", "Lingua aggiornata",
         "Seleziona GIF o APNG animato", "Sostituisci con GIF o APNG animato",
-        "GIF e APNG animati (*.gif, *.apng, *.png)"
+        "GIF e APNG animati (*.gif, *.apng, *.png)",
+        "Modalità inattiva", "Mette in pausa i GIF quando una finestra è attiva o massimizzata",
+        "Disabilitato mentre sempre in primo piano è attivo",
+        "INATTIVO", " • inattivo",
+        "Aggiornamenti", "Controllo aggiornamenti su GitHub...",
+        "Hai già l'ultima versione (v%s)", "Aggiornamento v%s trovato! Download...",
+        "Download da GitHub...", "Aggiornamento salvato in Download: %s",
+        "Impossibile controllare gli aggiornamenti",
+        "Scarica GIF sul computer", "GIF salvato in Download: %s", "Errore nel salvataggio del GIF"
     },
     /* ===== ru ===== */
     {
@@ -639,7 +705,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "Режим: Поверх окон", "Режим: Рабочий стол",
         "Нет связи с сервером", "Язык обновлён",
         "Выбрать GIF или APNG", "Заменить на GIF или APNG",
-        "Анимированные GIF и APNG (*.gif, *.apng, *.png)"
+        "Анимированные GIF и APNG (*.gif, *.apng, *.png)",
+        "Режим ожидания", "Автоматически ставит GIF на паузу при активном или развёрнутом окне",
+        "Отключено, пока включён режим поверх всех окон",
+        "ОЖИДАНИЕ", " • ожидание",
+        "Обновления", "Проверка обновлений на GitHub...",
+        "У вас последняя версия (v%s)", "Найдено обновление v%s! Загрузка...",
+        "Загрузка обновления с GitHub...", "Сохранено в Загрузки: %s",
+        "Не удалось проверить обновления",
+        "Скачать GIF на компьютер", "GIF сохранён в Загрузки: %s", "Ошибка сохранения GIF"
     },
     /* ===== ja ===== */
     {
@@ -699,7 +773,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "モード: 常に最前面", "モード: デスクトップのみ",
         "サーバーに接続できません", "言語を変更しました",
         "アニメGIF/APNGを選択", "アニメGIF/APNGで置換",
-        "アニメGIF & APNG (*.gif, *.apng, *.png)"
+        "アニメGIF & APNG (*.gif, *.apng, *.png)",
+        "アイドルモード", "ウィンドウがフォーカス・最大化されている時にGIFを自動一時停止",
+        "常に最前面がオンの時は無効です",
+        "待機中", " • 待機中",
+        "更新", "GitHubで更新を確認中...",
+        "最新バージョンです (v%s)", "更新 v%s が見つかりました！ダウンロード中...",
+        "GitHubから更新をダウンロード中...", "ダウンロードに保存しました: %s",
+        "更新を確認できませんでした",
+        "GIFをPCにダウンロード", "ダウンロードに保存: %s", "保存に失敗しました"
     },
     /* ===== zh-CN ===== */
     {
@@ -759,7 +841,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "模式：始终置顶", "模式：仅桌面",
         "无法连接到服务器", "语言已更新",
         "选择动态 GIF 或 APNG", "替换为动态 GIF 或 APNG",
-        "动态 GIF 与 APNG (*.gif, *.apng, *.png)"
+        "动态 GIF 与 APNG (*.gif, *.apng, *.png)",
+        "空闲模式", "当有窗口处于聚焦或最大化时自动暂停 GIF 以节省资源",
+        "开启始终置顶时已自动禁用",
+        "空闲", " • 空闲",
+        "更新", "正在 GitHub 检查更新...",
+        "已是最新版本 (v%s)", "发现新版本 v%s！正在下载...",
+        "正在从 GitHub 下载更新...", "更新已保存到下载文件夹：%s",
+        "无法检查更新",
+        "下载 GIF 到电脑", "GIF 已保存到下载：%s", "保存 GIF 失败"
     },
     /* ===== ko ===== */
     {
@@ -819,7 +909,15 @@ static const char *const g_i18n[LANG_COUNT][STR_COUNT] = {
         "모드: 항상 위", "모드: 바탕화면만",
         "서버에 연결할 수 없음", "언어가 변경되었습니다",
         "애니메이션 GIF/APNG 선택", "애니메이션 GIF/APNG로 교체",
-        "애니메이션 GIF 및 APNG (*.gif, *.apng, *.png)"
+        "애니메이션 GIF 및 APNG (*.gif, *.apng, *.png)",
+        "유휴 모드", "창이 포커스되거나 최대화되면 GIF를 자동 일시정지합니다",
+        "항상 위에 표시가 켜져 있으면 비활성화됩니다",
+        "유휴", " • 유휴",
+        "업데이트", "GitHub에서 업데이트 확인 중...",
+        "최신 버전입니다 (v%s)", "새 버전 v%s 발견! 다운로드 중...",
+        "GitHub에서 업데이트 다운로드 중...", "다운로드 폴더에 저장됨: %s",
+        "업데이트를 확인할 수 없습니다",
+        "PC로 GIF 다운로드", "다운로드에 저장됨: %s", "GIF 저장 실패"
     }
 };
 

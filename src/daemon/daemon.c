@@ -111,6 +111,7 @@ typedef struct {
     bool tray_enabled;
     bool start_minimized;
     bool always_on_top;
+    bool idle_mode;
     bool lock_new_gifs;
     bool restore_session;
     bool scroll_resize;
@@ -195,6 +196,8 @@ typedef struct {
     int width, height;
     int hover_idx;
     int dragging_slider; /* -1 none, 0 scale, 1 opacity */
+    double anim_t;       /* 0..1 smooth entrance animation */
+    uint64_t anim_start_ms;
     MenuHit hits[MAX_MENU_HITS];
     int hit_count;
 } PopupMenu;
@@ -203,11 +206,19 @@ struct _Daemon {
     bool running;
     bool all_paused;
     bool all_hidden;
+    bool idle_paused;
     bool dirty_save;
     uint64_t save_deadline_ms;
-    uint64_t restack_at_ms; /* re-stack LAYER_BOTTOM above desktop widgets after boot */
+    uint64_t restack_at_ms; /* re-stack LAYER_BOTTOM above desktop widgets after boot or edit mode */
     uint64_t last_health_ms;
+    uint64_t last_idle_check_ms;
     uint32_t output_name;
+
+    /* Hyprland socket2 event listener (0% CPU for Super+Shift+D restack + Idle Mode) */
+    int hypr_ev_fd;
+    char hypr_ev_buf[2048];
+    size_t hypr_ev_len;
+    bool effective_light;
 
     Settings settings;
     Overlay *overlays[MAX_OVERLAYS];
@@ -315,6 +326,216 @@ static bool hypr_get_cursor(int *out_x, int *out_y) {
     if (out_x) *out_x = atoi(px + 4);
     if (out_y) *out_y = atoi(py + 4);
     return true;
+}
+
+/* ---- Detect focused/maximized window for Idle Mode (0% CPU event-driven on Hyprland) ---- */
+static bool hypr_has_focused_window(void) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const char *rt  = getenv("XDG_RUNTIME_DIR");
+    if (!sig || !sig[0] || !rt || !rt[0]) return false;
+    char sp[256];
+    int n = snprintf(sp, sizeof(sp), "%s/hypr/%s/.socket.sock", rt, sig);
+    if (n <= 0 || (size_t)n >= sizeof(sp)) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 30000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(sp) >= sizeof(a.sun_path)) { close(fd); return false; }
+    strcpy(a.sun_path, sp);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return false; }
+    if (write(fd, "j/activewindow", 14) <= 0) { close(fd); return false; }
+    char buf[2048];
+    ssize_t r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (r <= 0) return false;
+    buf[r] = '\0';
+    const char *addr = strstr(buf, "\"address\":");
+    if (!addr) return false;
+    if (strstr(buf, "\"address\": \"0x0\"") || strstr(buf, "\"address\":\"0x0\"")) return false;
+    const char *cls = strstr(buf, "\"class\":");
+    if (cls && (strstr(cls, "gifanima") || strstr(cls, "io.github.gifanima"))) return false;
+    return true;
+}
+
+static bool sway_has_focused_window(void) {
+    const char *sw = getenv("SWAYSOCK");
+    if (!sw || !sw[0]) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 30000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(sw) >= sizeof(a.sun_path)) { close(fd); return false; }
+    strcpy(a.sun_path, sw);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return false; }
+    unsigned char hdr[14] = { 'i','3','-','i','p','c', 0,0,0,0, 4,0,0,0 };
+    if (write(fd, hdr, sizeof(hdr)) != sizeof(hdr)) { close(fd); return false; }
+    unsigned char rhdr[14];
+    if (read(fd, rhdr, 14) != 14) { close(fd); return false; }
+    uint32_t plen = (uint32_t)rhdr[6] | ((uint32_t)rhdr[7] << 8) | ((uint32_t)rhdr[8] << 16) | ((uint32_t)rhdr[9] << 24);
+    if (plen == 0 || plen > 256 * 1024) { close(fd); return false; }
+    char *body = malloc(plen + 1);
+    if (!body) { close(fd); return false; }
+    size_t got = 0;
+    while (got < plen) {
+        ssize_t r = read(fd, body + got, plen - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    body[got] = '\0';
+    bool has = (strstr(body, "\"focused\":true") != NULL || strstr(body, "\"focused\": true") != NULL);
+    if (has && strstr(body, "\"type\":\"workspace\",\"name\"")) {
+        const char *fp = strstr(body, "\"focused\":true");
+        if (!fp) fp = strstr(body, "\"focused\": true");
+        if (fp) {
+            const char *st = fp > body + 400 ? fp - 400 : body;
+            has = (memmem(st, (size_t)(fp - st) + 200, "\"app_id\"", 8) != NULL ||
+                   memmem(st, (size_t)(fp - st) + 200, "\"class\"", 7) != NULL);
+        }
+    }
+    free(body);
+    return has;
+}
+
+static bool niri_has_focused_window(void) {
+    const char *ns = getenv("NIRI_SOCKET");
+    if (!ns || !ns[0]) return false;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 30000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(ns) >= sizeof(a.sun_path)) { close(fd); return false; }
+    strcpy(a.sun_path, ns);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) { close(fd); return false; }
+    const char *req = "\"FocusedWindow\"\n";
+    if (write(fd, req, strlen(req)) <= 0) { close(fd); return false; }
+    char buf[1024];
+    ssize_t r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (r <= 0) return false;
+    buf[r] = '\0';
+    if (strstr(buf, "\"FocusedWindow\":null") || strstr(buf, "\"FocusedWindow\": null")) return false;
+    return strstr(buf, "\"FocusedWindow\"") != NULL;
+}
+
+static void update_idle_state(Daemon *d) {
+    bool want = false;
+    /* Idle mode is automatically disabled when always_on_top (overlay over all windows) is ON */
+    if (d->settings.idle_mode && !d->settings.always_on_top) {
+        if (getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
+            want = hypr_has_focused_window();
+        } else if (getenv("SWAYSOCK")) {
+            want = sway_has_focused_window();
+        } else if (getenv("NIRI_SOCKET")) {
+            want = niri_has_focused_window();
+        }
+    }
+    if (want != d->idle_paused) {
+        d->idle_paused = want;
+        if (!want) {
+            uint64_t t = now_ms();
+            for (int i = 0; i < d->overlay_count; i++) {
+                d->overlays[i]->next_frame_ms = t + 20;
+            }
+        }
+        daemon_broadcast_state(d);
+    }
+}
+
+static int hypr_open_event_socket(void) {
+    const char *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE");
+    const char *rt  = getenv("XDG_RUNTIME_DIR");
+    if (!sig || !sig[0] || !rt || !rt[0]) return -1;
+    char sp[256];
+    int n = snprintf(sp, sizeof(sp), "%s/hypr/%s/.socket2.sock", rt, sig);
+    if (n <= 0 || (size_t)n >= sizeof(sp)) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof(a));
+    a.sun_family = AF_UNIX;
+    if (strlen(sp) >= sizeof(a.sun_path)) { close(fd); return -1; }
+    strcpy(a.sun_path, sp);
+    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void hypr_process_events(Daemon *d) {
+    if (d->hypr_ev_fd < 0) return;
+    char tmp[1024];
+    ssize_t n = read(d->hypr_ev_fd, tmp, sizeof(tmp));
+    if (n <= 0) {
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            close(d->hypr_ev_fd);
+            d->hypr_ev_fd = -1;
+            d->hypr_ev_len = 0;
+        }
+        return;
+    }
+    for (ssize_t k = 0; k < n; k++) {
+        if (tmp[k] == '\n') {
+            d->hypr_ev_buf[d->hypr_ev_len] = '\0';
+            const char *ev = d->hypr_ev_buf;
+            /* When Ryoku Shell opens/closes desktop edit mode (Super+Shift+D) or desktop widgets,
+             * re-stack LAYER_BOTTOM overlays so widgets never permanently bury the GIFs! */
+            if (strncmp(ev, "openlayer>>", 11) == 0 || strncmp(ev, "closelayer>>", 12) == 0) {
+                const char *ns = strstr(ev, ">>");
+                if (ns) ns += 2;
+                if (!ns || strstr(ns, "gifanima") == NULL) {
+                    if (!d->settings.always_on_top && d->overlay_count > 0 && !d->all_hidden) {
+                        if (d->restack_at_ms == 0) {
+                            d->restack_at_ms = now_ms() + 380;
+                        }
+                    }
+                }
+            } else if (strncmp(ev, "activewindow>>", 14) == 0 ||
+                       strncmp(ev, "fullscreen>>", 12) == 0 ||
+                       strncmp(ev, "workspace>>", 11) == 0) {
+                if (d->settings.idle_mode && !d->settings.always_on_top) {
+                    update_idle_state(d);
+                }
+            } else if (strncmp(ev, "monitoradded>>", 14) == 0 ||
+                       strncmp(ev, "monitorremoved>>", 16) == 0) {
+                d->restack_at_ms = now_ms() + 600;
+            }
+            d->hypr_ev_len = 0;
+        } else if (d->hypr_ev_len + 1 < sizeof(d->hypr_ev_buf)) {
+            d->hypr_ev_buf[d->hypr_ev_len++] = tmp[k];
+        }
+    }
+}
+
+static bool detect_system_light_theme(void) {
+    FILE *fp = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r");
+    if (!fp) return false;
+    char buf[128] = {0};
+    bool got = (fgets(buf, sizeof(buf), fp) != NULL);
+    pclose(fp);
+    if (!got) return false;
+    if (strstr(buf, "prefer-dark")) return false;
+    if (strstr(buf, "prefer-light")) return true;
+    return false;
+}
+
+static void refresh_effective_theme(Daemon *d) {
+    if (d->settings.theme == 2) d->effective_light = true;
+    else if (d->settings.theme == 0) d->effective_light = false;
+    else d->effective_light = detect_system_light_theme();
 }
 
 /* ---- Minimal paths & helpers ---- */
@@ -517,6 +738,7 @@ static void settings_defaults(Settings *s) {
     s->tray_enabled = true;
     s->start_minimized = false;
     s->always_on_top = true;
+    s->idle_mode = false;
     s->lock_new_gifs = false;
     s->restore_session = true;
     s->scroll_resize = true;
@@ -643,6 +865,7 @@ static void load_config(Daemon *d) {
         d->settings.tray_enabled    = json_read_bool(so, "tray_enabled", true);
         d->settings.start_minimized = json_read_bool(so, "start_minimized", false);
         d->settings.always_on_top   = json_read_bool(so, "always_on_top", true);
+        d->settings.idle_mode       = json_read_bool(so, "idle_mode", false);
         d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
         d->settings.restore_session = json_read_bool(so, "restore_session", true);
         d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
@@ -730,10 +953,13 @@ static void reload_settings_only(Daemon *d) {
     if (so) {
         bool old_tray = d->settings.tray_enabled;
         bool old_top = d->settings.always_on_top;
+        bool old_idle = d->settings.idle_mode;
+        int old_theme = d->settings.theme;
         AppLang old_lang = d->settings.lang;
         d->settings.tray_enabled    = json_read_bool(so, "tray_enabled", true);
         d->settings.start_minimized = json_read_bool(so, "start_minimized", false);
         d->settings.always_on_top   = json_read_bool(so, "always_on_top", true);
+        d->settings.idle_mode       = json_read_bool(so, "idle_mode", false);
         d->settings.lock_new_gifs   = json_read_bool(so, "lock_new_gifs", false);
         d->settings.restore_session = json_read_bool(so, "restore_session", true);
         d->settings.scroll_resize   = json_read_bool(so, "scroll_resize", true);
@@ -749,12 +975,19 @@ static void reload_settings_only(Daemon *d) {
         if (old_tray != d->settings.tray_enabled) {
             sd_tray_set_enabled(d->tray, d->settings.tray_enabled);
         }
+        if (old_theme != d->settings.theme) {
+            refresh_effective_theme(d);
+            if (d->menu.open) menu_render(d);
+        }
         if (old_lang != d->settings.lang) {
             sd_tray_refresh(d->tray);
             if (d->menu.open) { build_menu_layout(&d->menu); menu_render(d); }
         }
         if (old_top != d->settings.always_on_top) {
             overlay_repair_all(d, true);
+            update_idle_state(d);
+        } else if (old_idle != d->settings.idle_mode) {
+            update_idle_state(d);
         }
     }
     free(txt);
@@ -770,6 +1003,7 @@ static void save_config(Daemon *d) {
         "    \"tray_enabled\" : %s,\n"
         "    \"start_minimized\" : %s,\n"
         "    \"always_on_top\" : %s,\n"
+        "    \"idle_mode\" : %s,\n"
         "    \"lock_new_gifs\" : %s,\n"
         "    \"restore_session\" : %s,\n"
         "    \"scroll_resize\" : %s,\n"
@@ -783,6 +1017,7 @@ static void save_config(Daemon *d) {
         d->settings.tray_enabled ? "true" : "false",
         d->settings.start_minimized ? "true" : "false",
         d->settings.always_on_top ? "true" : "false",
+        d->settings.idle_mode ? "true" : "false",
         d->settings.lock_new_gifs ? "true" : "false",
         d->settings.restore_session ? "true" : "false",
         d->settings.scroll_resize ? "true" : "false",
@@ -990,7 +1225,7 @@ static void overlay_create_wl(Overlay *ov) {
         ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
         : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
     ov->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        d->layer_shell, ov->surface, NULL, layer, "gifanima-overlay");
+        d->layer_shell, ov->surface, d->output, layer, "gifanima-overlay");
     zwlr_layer_surface_v1_set_anchor(ov->layer_surface,
         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
     zwlr_layer_surface_v1_set_size(ov->layer_surface, (uint32_t)ov->surf_w, (uint32_t)ov->surf_h);
@@ -1277,45 +1512,54 @@ static void draw_menu_icon(cairo_t *cr, MenuAct act, double cx, double cy, bool 
     cairo_restore(cr);
 }
 
-static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, bool hovered) {
+static void draw_slider(cairo_t *cr, int x, int y, int w, int h, double norm, bool hovered, bool light) {
     norm = clamp_d(norm, 0.0, 1.0);
     double cy = y + h * 0.5;
     double tx = x + 6;
     double tw = w - 12;
-    /* slim track */
-    rounded_rect(cr, tx, cy - 1.5, tw, 3.0, 1.5);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
+    /* M3 slim rounded track */
+    rounded_rect(cr, tx, cy - 2.0, tw, 4.0, 2.0);
+    if (light) cairo_set_source_rgba(cr, 0.24, 0.12, 0.18, 0.14);
+    else       cairo_set_source_rgba(cr, 1, 1, 1, 0.13);
     cairo_fill(cr);
-    /* active pink gradient fill */
+    /* active M3 pink gradient fill */
     double fw = tw * norm;
     if (fw > 1.5) {
         cairo_pattern_t *g = cairo_pattern_create_linear(tx, 0, tx + fw, 0);
-        cairo_pattern_add_color_stop_rgba(g, 0.0, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
-        cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.463, 0.722, 1.0);   /* #ff76b8 */
-        rounded_rect(cr, tx, cy - 1.5, fw, 3.0, 1.5);
+        if (light) {
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 0.722, 0.161, 0.435, 1.0); /* #b8296f */
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
+        } else {
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 0.910, 0.365, 0.624, 1.0); /* #e85d9f */
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 1.0, 0.463, 0.722, 1.0);   /* #ff76b8 */
+        }
+        rounded_rect(cr, tx, cy - 2.0, fw, 4.0, 2.0);
         cairo_set_source(cr, g);
         cairo_fill(cr);
         cairo_pattern_destroy(g);
     }
-    /* refined crisp thumb */
+    /* refined M3 crisp thumb */
     double kx = tx + fw;
     cairo_new_path(cr);
     if (hovered) {
-        cairo_arc(cr, kx, cy, 8.5, 0, 2 * M_PI);
-        cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
+        cairo_arc(cr, kx, cy, 9.5, 0, 2 * M_PI);
+        if (light) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.18);
+        else       cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
         cairo_fill(cr);
     }
     cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, cy, hovered ? 5.8 : 5.2, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, 0.97, 0.98, 0.99, 1.0);
+    cairo_arc(cr, kx, cy, hovered ? 6.2 : 5.5, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 1.0);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
-    cairo_set_line_width(cr, 1.5);
+    if (light) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.95);
+    else       cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
+    cairo_set_line_width(cr, 1.7);
     cairo_stroke(cr);
 }
 
-static void draw_sep(cairo_t *cr, int w, int y) {
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+static void draw_sep(cairo_t *cr, int w, int y, bool light) {
+    if (light) cairo_set_source_rgba(cr, 0.24, 0.12, 0.18, 0.09);
+    else       cairo_set_source_rgba(cr, 1, 1, 1, 0.068);
     cairo_rectangle(cr, 12, y, w - 24, 1);
     cairo_fill(cr);
 }
@@ -1324,6 +1568,7 @@ static void menu_render(Daemon *d) {
     PopupMenu *m = &d->menu;
     if (!m->open || !m->surface || !m->owner) return;
     Overlay *ov = m->owner;
+    const bool lt = d->effective_light;
 
     if (!m->buf.wl_buf || m->buf.width != m->width || m->buf.height != m->height) {
         if (!shm_buf_alloc(d->shm, &m->buf, m->width, m->height)) return;
@@ -1338,11 +1583,21 @@ static void menu_render(Daemon *d) {
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-    /* Minimal dark obsidian surface (#0d1018) with delicate hairline border */
-    rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 15.0);
-    cairo_set_source_rgba(cr, 0.055, 0.063, 0.094, 0.97);
+    /* Smooth Material 3 entrance animation (fade + gentle slide) */
+    double t = clamp_d(m->anim_t, 0.0, 1.0);
+    double ease = 1.0 - pow(1.0 - t, 3.0);
+    if (ease < 0.999) {
+        cairo_push_group(cr);
+        cairo_translate(cr, 0, (1.0 - ease) * 8.0);
+    }
+
+    /* Material 3 surface with hairline tonal border */
+    rounded_rect(cr, 0.5, 0.5, m->width - 1.0, m->height - 1.0, 18.0);
+    if (lt) cairo_set_source_rgba(cr, 1.0, 0.973, 0.984, 0.97); /* #fff8fb */
+    else    cairo_set_source_rgba(cr, 0.075, 0.082, 0.118, 0.96);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.095);
+    if (lt) cairo_set_source_rgba(cr, 0.24, 0.09, 0.16, 0.12);
+    else    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.105);
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
@@ -1353,16 +1608,18 @@ static void menu_render(Daemon *d) {
     /* Header: status dot + title */
     double dot_cy = 22.0;
     cairo_new_path(cr);
-    cairo_arc(cr, 16.5, dot_cy, 2.8, 0, 2 * M_PI);
-    if (ov->paused) cairo_set_source_rgba(cr, 0.55, 0.59, 0.68, 0.8);
-    else if (ov->locked) cairo_set_source_rgba(cr, 0.96, 0.68, 0.34, 0.95);
+    cairo_arc(cr, 16.5, dot_cy, 3.0, 0, 2 * M_PI);
+    if (ov->paused || d->idle_paused) cairo_set_source_rgba(cr, 0.55, 0.59, 0.68, 0.85);
+    else if (ov->locked) cairo_set_source_rgba(cr, 0.92, 0.58, 0.20, 0.95);
+    else if (lt) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.95);
     else cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.95);
     cairo_fill(cr);
 
-    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
+    if (lt) cairo_set_source_rgba(cr, 0.125, 0.102, 0.118, 0.98);
+    else    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
     draw_text_w(cr, fd, ov->name, 26, 13.5, m->width - 90, PANGO_WEIGHT_SEMIBOLD, 0);
 
-    draw_sep(cr, m->width, 40);
+    draw_sep(cr, m->width, 40, lt);
 
     bool speed_bg_drawn = false;
 
@@ -1374,130 +1631,197 @@ static void menu_render(Daemon *d) {
         if (ht->act == MACT_SCALE_RESET) {
             bool modified = fabs(ov->scale - 1.0) > 0.02;
             rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.0);
-            if (hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
-            else if (modified) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.12);
-            else cairo_set_source_rgba(cr, 1, 1, 1, 0.055);
+            if (lt) {
+                if (hov) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.20);
+                else if (modified) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.12);
+                else cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.06);
+            } else {
+                if (hov) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.22);
+                else if (modified) cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.12);
+                else cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+            }
             cairo_fill(cr);
             char pct[24];
             snprintf(pct, sizeof(pct), "%d%%", (int)lround(ov->scale * 100.0));
-            if (hov || modified) cairo_set_source_rgba(cr, 1.0, 0.52, 0.76, 1.0);
-            else cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.92);
+            if (hov || modified) {
+                if (lt) cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 1.0);
+                else    cairo_set_source_rgba(cr, 1.0, 0.56, 0.78, 1.0);
+            } else {
+                if (lt) cairo_set_source_rgba(cr, 0.40, 0.32, 0.36, 0.92);
+                else    cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.92);
+            }
             draw_text_w(cr, fd_sm, pct, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w - 4, PANGO_WEIGHT_SEMIBOLD, 1);
             continue;
         }
 
         if (ht->act == MACT_PAUSE || ht->act == MACT_LOCK || ht->act == MACT_ONTOP || ht->act == MACT_FLIP) {
-            rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 10.0);
+            rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 12.0);
             if (ht->active) {
-                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, hov ? 0.20 : 0.13);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.40);
+                if (lt) {
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, hov ? 0.20 : 0.13);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.42);
+                } else {
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, hov ? 0.22 : 0.14);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.42);
+                }
             } else {
-                cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.085 : 0.035);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.14 : 0.055);
+                if (lt) {
+                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, hov ? 0.08 : 0.035);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, hov ? 0.15 : 0.07);
+                } else {
+                    cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.09 : 0.04);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 1, 1, 1, hov ? 0.15 : 0.06);
+                }
             }
             cairo_set_line_width(cr, 1.0);
             cairo_stroke(cr);
 
-            if (ht->active) cairo_set_source_rgba(cr, 1.0, 0.52, 0.76, 1.0);
-            else if (hov) cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
-            else cairo_set_source_rgba(cr, 0.76, 0.80, 0.87, 0.95);
+            if (ht->active) {
+                if (lt) cairo_set_source_rgba(cr, 0.68, 0.14, 0.40, 1.0);
+                else    cairo_set_source_rgba(cr, 1.0, 0.56, 0.78, 1.0);
+            } else if (hov) {
+                if (lt) cairo_set_source_rgba(cr, 0.12, 0.09, 0.11, 1.0);
+                else    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+            } else {
+                if (lt) cairo_set_source_rgba(cr, 0.36, 0.28, 0.32, 0.95);
+                else    cairo_set_source_rgba(cr, 0.76, 0.80, 0.87, 0.95);
+            }
 
             draw_menu_icon(cr, ht->act, ht->x + ht->w * 0.5, ht->y + 15.5, ht->active);
             draw_text_w(cr, fd_xs, ht->label, ht->x + ht->w * 0.5, ht->y + 27.5, ht->w - 4,
                         ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
 
             if (ht->act == MACT_FLIP) {
-                draw_sep(cr, m->width, ht->y + ht->h + 7);
+                draw_sep(cr, m->width, ht->y + ht->h + 7, lt);
             }
             continue;
         }
 
         if (ht->act == MACT_SCALE_SLIDER) {
-            cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+            if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
+            else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
             draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SIZE), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->scale * 100.0));
-            cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
+            if (lt) cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, 0.96);
+            else    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
             draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
             draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
-                        (ov->scale - 0.15) / (3.5 - 0.15), hov || m->dragging_slider == 0);
+                        (ov->scale - 0.15) / (3.5 - 0.15), hov || m->dragging_slider == 0, lt);
             continue;
         }
 
         if (ht->act == MACT_OPACITY_SLIDER) {
-            cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+            if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
+            else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
             draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_OPACITY), 13, ht->y - 13.5, 110, PANGO_WEIGHT_MEDIUM, 0);
             char val[24];
             snprintf(val, sizeof(val), "%d%%", (int)lround(ov->opacity * 100.0));
-            cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
+            if (lt) cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, 0.96);
+            else    cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 0.95);
             draw_text_w(cr, fd_sm, val, m->width - 13, ht->y - 13.5, 60, PANGO_WEIGHT_SEMIBOLD, 2);
             draw_slider(cr, ht->x, ht->y, ht->w, ht->h,
-                        (ov->opacity - 0.15) / (1.0 - 0.15), hov || m->dragging_slider == 1);
+                        (ov->opacity - 0.15) / (1.0 - 0.15), hov || m->dragging_slider == 1, lt);
             continue;
         }
 
         if (ht->act == MACT_SPEED) {
             if (!speed_bg_drawn) {
                 speed_bg_drawn = true;
-                cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
+                if (lt) cairo_set_source_rgba(cr, 0.42, 0.34, 0.38, 0.95);
+                else    cairo_set_source_rgba(cr, 0.62, 0.66, 0.75, 0.92);
                 draw_text_w(cr, fd_sm, tr_lang(d->settings.lang, STR_CTX_SPEED), 13, ht->y - 17.5, 110, PANGO_WEIGHT_MEDIUM, 0);
-                rounded_rect(cr, 12.5, ht->y - 2.5, (m->width - 24) - 1.0, 25.0, 8.0);
-                cairo_set_source_rgba(cr, 1, 1, 1, 0.035);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1, 1, 1, 0.055);
+                rounded_rect(cr, 12.5, ht->y - 2.5, (m->width - 24) - 1.0, 25.0, 12.5);
+                if (lt) {
+                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.04);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.08);
+                } else {
+                    cairo_set_source_rgba(cr, 1, 1, 1, 0.04);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+                }
                 cairo_set_line_width(cr, 1.0);
                 cairo_stroke(cr);
             }
             if (ht->active) {
-                rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 5.5);
-                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
-                cairo_fill_preserve(cr);
-                cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.36);
+                rounded_rect(cr, ht->x + 0.5, ht->y + 0.5, ht->w - 1.0, ht->h - 1.0, 10.0);
+                if (lt) {
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.16);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.722, 0.161, 0.435, 0.38);
+                } else {
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.18);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 1.0, 0.463, 0.722, 0.38);
+                }
                 cairo_set_line_width(cr, 1.0);
                 cairo_stroke(cr);
-                cairo_set_source_rgba(cr, 1.0, 0.55, 0.78, 1.0);
+                if (lt) cairo_set_source_rgba(cr, 0.68, 0.14, 0.40, 1.0);
+                else    cairo_set_source_rgba(cr, 1.0, 0.58, 0.80, 1.0);
             } else if (hov) {
-                rounded_rect(cr, ht->x + 1, ht->y + 1, ht->w - 2, ht->h - 2, 5.5);
-                cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
-                cairo_fill(cr);
-                cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
+                rounded_rect(cr, ht->x + 1, ht->y + 1, ht->w - 2, ht->h - 2, 10.0);
+                if (lt) {
+                    cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.07);
+                    cairo_fill(cr);
+                    cairo_set_source_rgba(cr, 0.14, 0.10, 0.12, 0.98);
+                } else {
+                    cairo_set_source_rgba(cr, 1, 1, 1, 0.075);
+                    cairo_fill(cr);
+                    cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.98);
+                }
             } else {
-                cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.88);
+                if (lt) cairo_set_source_rgba(cr, 0.38, 0.30, 0.34, 0.92);
+                else    cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 0.88);
             }
             draw_text_w(cr, fd_sm, ht->label, ht->x + ht->w * 0.5, ht->y + 3.5, ht->w,
                         ht->active ? PANGO_WEIGHT_SEMIBOLD : PANGO_WEIGHT_MEDIUM, 1);
             if (ht->val > 1.9) {
-                draw_sep(cr, m->width, ht->y + ht->h + 6);
+                draw_sep(cr, m->width, ht->y + ht->h + 6, lt);
             }
             continue;
         }
 
-        /* Compact action list rows */
+        /* Compact M3 action list rows */
         if (hov) {
-            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 8.0);
-            if (ht->destructive) cairo_set_source_rgba(cr, 0.95, 0.35, 0.38, 0.14);
-            else cairo_set_source_rgba(cr, 1, 1, 1, 0.065);
+            rounded_rect(cr, ht->x, ht->y, ht->w, ht->h, 10.0);
+            if (ht->destructive) cairo_set_source_rgba(cr, 0.90, 0.26, 0.32, lt ? 0.12 : 0.15);
+            else if (lt) cairo_set_source_rgba(cr, 0.24, 0.10, 0.16, 0.065);
+            else cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
             cairo_fill(cr);
         }
         if (ht->destructive) {
-            cairo_set_source_rgba(cr, 0.98, 0.46, 0.48, hov ? 1.0 : 0.84);
+            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, hov ? 1.0 : 0.88);
+            else    cairo_set_source_rgba(cr, 0.98, 0.46, 0.48, hov ? 1.0 : 0.84);
+        } else if (lt) {
+            cairo_set_source_rgba(cr, hov ? 0.12 : 0.38, hov ? 0.08 : 0.30, hov ? 0.10 : 0.34, 0.95);
         } else {
             cairo_set_source_rgba(cr, hov ? 0.98 : 0.62, hov ? 0.98 : 0.66, hov ? 0.99 : 0.75, 0.95);
         }
         draw_menu_icon(cr, ht->act, ht->x + 16.0, ht->y + ht->h * 0.5, false);
 
         if (ht->destructive) {
-            cairo_set_source_rgba(cr, 0.98, 0.48, 0.50, hov ? 1.0 : 0.88);
+            if (lt) cairo_set_source_rgba(cr, 0.78, 0.16, 0.22, hov ? 1.0 : 0.90);
+            else    cairo_set_source_rgba(cr, 0.98, 0.48, 0.50, hov ? 1.0 : 0.88);
+        } else if (lt) {
+            cairo_set_source_rgba(cr, 0.14, 0.11, 0.13, hov ? 1.0 : 0.92);
         } else {
             cairo_set_source_rgba(cr, hov ? 0.98 : 0.86, hov ? 0.98 : 0.88, hov ? 0.99 : 0.93, 0.96);
         }
         draw_text_w(cr, fd, ht->label, ht->x + 32, ht->y + 5.5, ht->w - 38, PANGO_WEIGHT_NORMAL, 0);
 
         if (ht->act == MACT_OPEN_LAUNCHER) {
-            draw_sep(cr, m->width, ht->y + ht->h + 4);
+            draw_sep(cr, m->width, ht->y + ht->h + 4, lt);
         }
+    }
+
+    if (ease < 0.999) {
+        cairo_pop_group_to_source(cr);
+        cairo_paint_with_alpha(cr, ease);
     }
 
     pango_font_description_free(fd);
@@ -1560,6 +1884,9 @@ static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
     m->open = true;
     m->hover_idx = -1;
     m->dragging_slider = -1;
+    m->anim_t = 0.0;
+    m->anim_start_ms = now_ms();
+    refresh_effective_theme(d);
     build_menu_layout(m);
 
     struct xdg_positioner *pos = xdg_wm_base_create_positioner(d->wm_base);
@@ -2015,17 +2342,21 @@ static bool ipc_send_existing(const char *sock_path, const char *cmd) {
 }
 
 static void daemon_broadcast_state(Daemon *d) {
+    char msg[64];
+    int n = snprintf(msg, sizeof(msg), "CHANGED %d\n", d->idle_paused ? 1 : 0);
     for (int i = 0; i < d->client_count; i++) {
-        (void)write(d->clients[i], "CHANGED\n", 8);
+        (void)write(d->clients[i], msg, (size_t)n);
     }
 }
 
 static void handle_ipc_line(Daemon *d, const char *line) {
     if (strcmp(line, "SHOW") == 0) {
         overlay_repair_all(d, false);
+        sd_tray_ensure_registered(d->tray);
         spawn_launcher(d, NULL, NULL);
     } else if (strcmp(line, "REPAIR") == 0) {
         overlay_repair_all(d, false);
+        sd_tray_ensure_registered(d->tray);
     } else if (strcmp(line, "QUIT") == 0) {
         d->running = false;
     } else if (strcmp(line, "RELOAD_SETTINGS") == 0) {
@@ -2169,8 +2500,10 @@ int main(int argc, char **argv) {
     memset(&d, 0, sizeof(d));
     d.running = true;
     d.listen_fd = -1;
+    d.hypr_ev_fd = -1;
     d.menu.hover_idx = -1;
     d.menu.dragging_slider = -1;
+    d.menu.anim_t = 1.0;
     init_paths(&d);
 
     /* Single-instance check */
@@ -2222,6 +2555,9 @@ int main(int argc, char **argv) {
 
     /* Load config & spawn overlays */
     load_config(&d);
+    refresh_effective_theme(&d);
+    d.hypr_ev_fd = hypr_open_event_socket();
+    update_idle_state(&d);
     if (opt_add && opt_add[0]) {
         overlay_add(&d, opt_add, NULL, "local", false, NULL);
         save_config(&d);
@@ -2293,20 +2629,48 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Periodic healthcheck: auto-recover any overlay surface lost/unconfigured or closed by compositor */
+        /* Smooth entrance animation for right-click mini panel (150ms cubic ease-out) */
+        if (d.menu.open && d.menu.anim_t < 1.0) {
+            double p = (double)(tnow - d.menu.anim_start_ms) / 150.0;
+            d.menu.anim_t = clamp_d(p, 0.0, 1.0);
+            menu_render(&d);
+            if (d.menu.anim_t < 1.0 && 16 < timeout_ms) timeout_ms = 16;
+        }
+
+        /* Periodic healthcheck: auto-recover lost overlay surfaces & ensure tray stays registered! */
         if (d.last_health_ms == 0) d.last_health_ms = tnow;
-        if (!d.all_hidden && (tnow - d.last_health_ms >= 3500)) {
+        if (tnow - d.last_health_ms >= 3500) {
             d.last_health_ms = tnow;
-            for (int i = 0; i < d.overlay_count; i++) {
-                Overlay *ov = d.overlays[i];
-                if (!ov->visible) continue;
-                if (!ov->surface || !ov->layer_surface) {
-                    overlay_create_wl(ov);
-                } else if (!ov->configured && tnow - ov->configured_wait_ms > 3000) {
-                    overlay_destroy_wl(ov);
-                    overlay_create_wl(ov);
+            if (d.settings.tray_enabled) {
+                sd_tray_ensure_registered(d.tray);
+            }
+            if (d.hypr_ev_fd < 0 && getenv("HYPRLAND_INSTANCE_SIGNATURE")) {
+                d.hypr_ev_fd = hypr_open_event_socket();
+            }
+            if (!d.all_hidden) {
+                for (int i = 0; i < d.overlay_count; i++) {
+                    Overlay *ov = d.overlays[i];
+                    if (!ov->visible) continue;
+                    if (!ov->surface || !ov->layer_surface) {
+                        overlay_create_wl(ov);
+                    } else if (!ov->configured && tnow - ov->configured_wait_ms > 3000) {
+                        overlay_destroy_wl(ov);
+                        overlay_create_wl(ov);
+                    }
                 }
             }
+        }
+
+        /* Periodic idle check fallback (instant via socket2 on Hyprland, gentle 900ms poll on Sway/Niri) */
+        if (d.settings.idle_mode && !d.settings.always_on_top) {
+            if (tnow - d.last_idle_check_ms >= 900) {
+                d.last_idle_check_ms = tnow;
+                update_idle_state(&d);
+            }
+            if (900 < timeout_ms) timeout_ms = 900;
+        } else if (d.idle_paused) {
+            d.idle_paused = false;
+            daemon_broadcast_state(&d);
         }
         for (int i = 0; i < d.overlay_count; i++) {
             Overlay *ov = d.overlays[i];
@@ -2327,7 +2691,7 @@ int main(int argc, char **argv) {
         /* Advance frames due */
         for (int i = 0; i < d.overlay_count; i++) {
             Overlay *ov = d.overlays[i];
-            if (!ov->visible || d.all_hidden || ov->paused || d.all_paused || !stream_anim_is_animated(ov->anim))
+            if (!ov->visible || d.all_hidden || ov->paused || d.all_paused || d.idle_paused || !stream_anim_is_animated(ov->anim))
                 continue;
             if (tnow >= ov->next_frame_ms) {
                 if (stream_anim_step(ov->anim)) {
@@ -2354,12 +2718,14 @@ int main(int argc, char **argv) {
 
         wl_display_flush(d.display);
 
-        struct pollfd fds[3 + MAX_CLIENTS];
+        struct pollfd fds[4 + MAX_CLIENTS];
         int nfds = 0;
         fds[nfds++] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
         int tray_fd = sd_tray_get_fd(d.tray);
         int tray_idx = -1;
         if (tray_fd >= 0) { tray_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = tray_fd, .events = POLLIN }; }
+        int hypr_idx = -1;
+        if (d.hypr_ev_fd >= 0) { hypr_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = d.hypr_ev_fd, .events = POLLIN }; }
         int listen_idx = -1;
         if (d.listen_fd >= 0) { listen_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = d.listen_fd, .events = POLLIN }; }
         int cli_base = nfds;
@@ -2376,8 +2742,11 @@ int main(int argc, char **argv) {
         if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
             if (wl_display_dispatch(d.display) < 0) break;
         }
-        if (tray_idx >= 0 && (fds[tray_idx].revents & POLLIN)) {
+        if (tray_idx >= 0 && (fds[tray_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             sd_tray_process(d.tray);
+        }
+        if (hypr_idx >= 0 && (fds[hypr_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            hypr_process_events(&d);
         }
         if (listen_idx >= 0 && (fds[listen_idx].revents & POLLIN)) {
             int cfd = accept4(d.listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -2422,6 +2791,7 @@ int main(int argc, char **argv) {
     menu_close(&d);
     while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);
     sd_tray_free(d.tray);
+    if (d.hypr_ev_fd >= 0) { close(d.hypr_ev_fd); d.hypr_ev_fd = -1; }
     if (d.listen_fd >= 0) { close(d.listen_fd); unlink(d.sock_path); }
     if (d.cursor_surface) wl_surface_destroy(d.cursor_surface);
     if (d.cursor_theme) wl_cursor_theme_destroy(d.cursor_theme);
