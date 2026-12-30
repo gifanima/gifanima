@@ -142,6 +142,9 @@ typedef struct {
 
     StreamAnim *anim;
     int surf_w, surf_h;
+    int last_sent_w, last_sent_h;
+    int last_sent_x, last_sent_y;
+    bool sent_geom;
     uint64_t next_frame_ms;
     uint64_t recreate_at_ms;
     uint64_t configured_wait_ms;
@@ -189,11 +192,13 @@ typedef struct {
 
 typedef struct {
     bool open;
+    bool configured;
     Overlay *owner;
     struct wl_surface *surface;
     struct xdg_surface *xdg_surface;
     struct xdg_popup *popup;
-    ShmBuf buf;
+    ShmBuf bufs[2];
+    int cur_buf;
     int width, height;
     int hover_idx;
     int dragging_slider; /* -1 none, 0 scale, 1 opacity */
@@ -257,6 +262,7 @@ struct _Daemon {
     bool ptr_on_menu;
     double ptr_sx, ptr_sy;
     uint32_t last_enter_serial;
+    uint32_t last_button_serial;
     bool dragging;
     bool drag_use_hypr;
     bool drag_pending_commit;
@@ -264,6 +270,7 @@ struct _Daemon {
     int drag_grab_off_x, drag_grab_off_y;
     int drag_orig_x, drag_orig_y;
     double drag_anchor_sx, drag_anchor_sy;
+    double drag_last_mx, drag_last_my;
 
     /* Popup menu */
     PopupMenu menu;
@@ -585,8 +592,14 @@ static void init_paths(Daemon *d) {
     mkdir_p(d->config_dir);
     mkdir_p(d->library_dir);
 
-    if (xr && xr[0]) snprintf(d->sock_path, sizeof(d->sock_path), "%s/gifanima.sock", xr);
-    else snprintf(d->sock_path, sizeof(d->sock_path), "/tmp/gifanima-%d.sock", (int)getuid());
+    const char *env_sock = getenv("GIFANIMA_SOCK");
+    if (env_sock && env_sock[0]) {
+        snprintf(d->sock_path, sizeof(d->sock_path), "%s", env_sock);
+    } else if (xr && xr[0]) {
+        snprintf(d->sock_path, sizeof(d->sock_path), "%s/gifanima.sock", xr);
+    } else {
+        snprintf(d->sock_path, sizeof(d->sock_path), "/tmp/gifanima-%d.sock", (int)getuid());
+    }
 
     /* Locate assets & launcher binary */
     const char *appdir = getenv("APPDIR");
@@ -1143,8 +1156,18 @@ static const struct wl_callback_listener drag_frame_listener = {
 
 static void overlay_commit(Overlay *ov) {
     if (!ov || !ov->surface || !ov->layer_surface) return;
-    zwlr_layer_surface_v1_set_size(ov->layer_surface, (uint32_t)ov->surf_w, (uint32_t)ov->surf_h);
-    zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+    /* Only send set_size/set_margin when geometry actually changes — prevents compositor flicker/reconfigure! */
+    if (!ov->sent_geom || ov->surf_w != ov->last_sent_w || ov->surf_h != ov->last_sent_h) {
+        zwlr_layer_surface_v1_set_size(ov->layer_surface, (uint32_t)ov->surf_w, (uint32_t)ov->surf_h);
+        ov->last_sent_w = ov->surf_w;
+        ov->last_sent_h = ov->surf_h;
+    }
+    if (!ov->sent_geom || ov->x != ov->last_sent_x || ov->y != ov->last_sent_y) {
+        zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+        ov->last_sent_x = ov->x;
+        ov->last_sent_y = ov->y;
+    }
+    ov->sent_geom = true;
     if (ov->need_redraw) overlay_render_buf(ov);
     wl_surface_commit(ov->surface);
 }
@@ -1152,16 +1175,33 @@ static void overlay_commit(Overlay *ov) {
 static void apply_drag_position(Daemon *d) {
     if (!d->dragging || !d->drag_item || d->drag_item->locked) return;
     Overlay *ov = d->drag_item;
-    if (!d->drag_use_hypr) return;
-    int cx = 0, cy = 0;
-    if (!hypr_get_cursor(&cx, &cy)) return;
-    int nx = clamp_i(cx - d->drag_grab_off_x, -ov->surf_w + 24, d->screen_w - 24);
-    int ny = clamp_i(cy - d->drag_grab_off_y, -ov->surf_h + 24, d->screen_h - 24);
-    if (nx == ov->x && ny == ov->y) return;
+    int nx = ov->x, ny = ov->y;
+    if (d->drag_use_hypr) {
+        int cx = 0, cy = 0;
+        if (!hypr_get_cursor(&cx, &cy)) return;
+        nx = clamp_i(cx - d->drag_grab_off_x, -ov->surf_w + 24, d->screen_w - 24);
+        ny = clamp_i(cy - d->drag_grab_off_y, -ov->surf_h + 24, d->screen_h - 24);
+    } else {
+        /* Surface-local Wayland coords move WITH the layer surface!
+         * Adding instantaneous delta (last_mx - anchor_sx) to current ov->x
+         * eliminates the orig_x oscillation/flicker feedback loop on KWin/Sway/Niri. */
+        int dx = (int)lround(d->drag_last_mx - d->drag_anchor_sx);
+        int dy = (int)lround(d->drag_last_my - d->drag_anchor_sy);
+        if (dx == 0 && dy == 0) return;
+        nx = clamp_i(ov->x + dx, -ov->surf_w + 24, d->screen_w - 24);
+        ny = clamp_i(ov->y + dy, -ov->surf_h + 24, d->screen_h - 24);
+    }
+    if (nx == ov->x && ny == ov->y) {
+        d->drag_pending_commit = false;
+        return;
+    }
     ov->x = nx;
     ov->y = ny;
     if (ov->layer_surface) {
         zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
+        ov->last_sent_x = ov->x;
+        ov->last_sent_y = ov->y;
+        ov->sent_geom = true;
         if (!ov->frame_cb) {
             ov->frame_cb = wl_surface_frame(ov->surface);
             wl_callback_add_listener(ov->frame_cb, &drag_frame_listener, ov);
@@ -1240,6 +1280,11 @@ static void overlay_create_wl(Overlay *ov) {
     zwlr_layer_surface_v1_set_keyboard_interactivity(ov->layer_surface,
         ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
     zwlr_layer_surface_v1_add_listener(ov->layer_surface, &layer_listener, ov);
+    ov->last_sent_w = ov->surf_w;
+    ov->last_sent_h = ov->surf_h;
+    ov->last_sent_x = ov->x;
+    ov->last_sent_y = ov->y;
+    ov->sent_geom = true;
     ov->configured = false;
     ov->configured_wait_ms = now_ms();
     ov->recreate_at_ms = 0;
@@ -1255,6 +1300,7 @@ static void overlay_destroy_wl(Overlay *ov) {
     shm_buf_destroy(&ov->bufs[0]);
     shm_buf_destroy(&ov->bufs[1]);
     ov->configured = false;
+    ov->sent_geom = false;
 }
 
 static void overlay_set_scale(Overlay *ov, double sc) {
@@ -1572,16 +1618,23 @@ static void draw_sep(cairo_t *cr, int w, int y, bool light) {
 
 static void menu_render(Daemon *d) {
     PopupMenu *m = &d->menu;
-    if (!m->open || !m->surface || !m->owner) return;
+    /* CRITICAL Wayland xdg_shell invariant: NEVER attach a wl_buffer before xdg_surface.configure! */
+    if (!m->open || !m->configured || !m->surface || !m->owner) return;
     Overlay *ov = m->owner;
     const bool lt = d->effective_light;
 
-    if (!m->buf.wl_buf || m->buf.width != m->width || m->buf.height != m->height) {
-        if (!shm_buf_alloc(d->shm, &m->buf, m->width, m->height)) return;
+    int bi = m->cur_buf ^ 1;
+    ShmBuf *mb = &m->bufs[bi];
+    if (mb->busy) {
+        if (now_ms() - mb->busy_since_ms < 500) return;
+        mb->busy = false;
+    }
+    if (!mb->wl_buf || mb->width != m->width || mb->height != m->height) {
+        if (!shm_buf_alloc(d->shm, mb, m->width, m->height)) return;
     }
 
     cairo_surface_t *cs = cairo_image_surface_create_for_data(
-        (unsigned char *)m->buf.data, CAIRO_FORMAT_ARGB32, m->width, m->height, m->buf.stride);
+        (unsigned char *)mb->data, CAIRO_FORMAT_ARGB32, m->width, m->height, mb->stride);
     cairo_t *cr = cairo_create(cs);
 
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
@@ -1836,8 +1889,11 @@ static void menu_render(Daemon *d) {
     cairo_destroy(cr);
     cairo_surface_destroy(cs);
 
-    wl_surface_attach(m->surface, m->buf.wl_buf, 0, 0);
+    wl_surface_attach(m->surface, mb->wl_buf, 0, 0);
     wl_surface_damage_buffer(m->surface, 0, 0, m->width, m->height);
+    mb->busy = true;
+    mb->busy_since_ms = now_ms();
+    m->cur_buf = bi;
     wl_surface_commit(m->surface);
 }
 
@@ -1861,7 +1917,11 @@ static const struct xdg_popup_listener popup_listener = {
 static void on_xdg_surf_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
     Daemon *d = (Daemon *)data;
     xdg_surface_ack_configure(xs, serial);
-    menu_render(d);
+    if (d->menu.open) {
+        d->menu.configured = true;
+        d->menu.anim_start_ms = now_ms();
+        menu_render(d);
+    }
 }
 static const struct xdg_surface_listener xdg_surf_listener = {
     .configure = on_xdg_surf_configure
@@ -1871,13 +1931,15 @@ static void menu_close(Daemon *d) {
     PopupMenu *m = &d->menu;
     if (!m->open) return;
     m->open = false;
+    m->configured = false;
     m->owner = NULL;
     m->dragging_slider = -1;
     m->hover_idx = -1;
     if (m->popup) { xdg_popup_destroy(m->popup); m->popup = NULL; }
     if (m->xdg_surface) { xdg_surface_destroy(m->xdg_surface); m->xdg_surface = NULL; }
     if (m->surface) { wl_surface_destroy(m->surface); m->surface = NULL; }
-    shm_buf_destroy(&m->buf);
+    shm_buf_destroy(&m->bufs[0]);
+    shm_buf_destroy(&m->bufs[1]);
     d->ptr_on_menu = false;
 }
 
@@ -1888,12 +1950,16 @@ static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
     PopupMenu *m = &d->menu;
     m->owner = ov;
     m->open = true;
+    m->configured = false;
     m->hover_idx = -1;
     m->dragging_slider = -1;
     m->anim_t = 0.0;
     m->anim_start_ms = now_ms();
     refresh_effective_theme(d);
     build_menu_layout(m);
+
+    px = clamp_i(px, 0, ov->surf_w > 1 ? ov->surf_w - 1 : 0);
+    py = clamp_i(py, 0, ov->surf_h > 1 ? ov->surf_h - 1 : 0);
 
     struct xdg_positioner *pos = xdg_wm_base_create_positioner(d->wm_base);
     xdg_positioner_set_size(pos, m->width, m->height);
@@ -1912,7 +1978,10 @@ static void menu_open(Daemon *d, Overlay *ov, int px, int py) {
     m->popup = xdg_surface_get_popup(m->xdg_surface, NULL, pos);
     xdg_popup_add_listener(m->popup, &popup_listener, d);
     zwlr_layer_surface_v1_get_popup(ov->layer_surface, m->popup);
-    if (d->seat) xdg_popup_grab(m->popup, d->seat, d->last_enter_serial);
+    if (d->seat) {
+        uint32_t grab_serial = d->last_button_serial ? d->last_button_serial : d->last_enter_serial;
+        xdg_popup_grab(m->popup, d->seat, grab_serial);
+    }
     xdg_positioner_destroy(pos);
 
     wl_surface_commit(m->surface);
@@ -2103,24 +2172,12 @@ static void on_ptr_motion(void *data, struct wl_pointer *ptr, uint32_t time, wl_
     }
 
     if (d->dragging && d->drag_item) {
-        if (d->drag_use_hypr) {
-            if (d->drag_item->frame_cb) {
-                d->drag_pending_commit = true;
-            } else {
-                apply_drag_position(d);
-            }
+        d->drag_last_mx = mx;
+        d->drag_last_my = my;
+        if (d->drag_item->frame_cb) {
+            d->drag_pending_commit = true;
         } else {
-            int dx = (int)lround(mx - d->drag_anchor_sx);
-            int dy = (int)lround(my - d->drag_anchor_sy);
-            Overlay *ov = d->drag_item;
-            int nx = clamp_i(d->drag_orig_x + dx, -ov->surf_w + 24, d->screen_w - 24);
-            int ny = clamp_i(d->drag_orig_y + dy, -ov->surf_h + 24, d->screen_h - 24);
-            if (nx != ov->x || ny != ov->y) {
-                ov->x = nx;
-                ov->y = ny;
-                zwlr_layer_surface_v1_set_margin(ov->layer_surface, ov->y, 0, 0, ov->x);
-                wl_surface_commit(ov->surface);
-            }
+            apply_drag_position(d);
         }
     }
 }
@@ -2130,6 +2187,7 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     (void)ptr; (void)time;
     Daemon *d = (Daemon *)data;
     d->last_enter_serial = serial;
+    d->last_button_serial = serial;
 
     if (d->menu.open) {
         if (d->ptr_on_menu) {
@@ -2158,6 +2216,8 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
         d->drag_pending_commit = false;
         d->drag_anchor_sx = d->ptr_sx;
         d->drag_anchor_sy = d->ptr_sy;
+        d->drag_last_mx = d->ptr_sx;
+        d->drag_last_my = d->ptr_sy;
         d->drag_orig_x = d->drag_item->x;
         d->drag_orig_y = d->drag_item->y;
         int cx = 0, cy = 0;
@@ -2635,9 +2695,9 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Smooth entrance animation for right-click mini panel (150ms cubic ease-out) */
-        if (d.menu.open && d.menu.anim_t < 1.0) {
-            double p = (double)(tnow - d.menu.anim_start_ms) / 150.0;
+        /* Smooth entrance animation for right-click mini panel (ONLY after xdg_surface.configure!) */
+        if (d.menu.open && d.menu.configured && d.menu.anim_t < 1.0) {
+            double p = (double)(tnow - d.menu.anim_start_ms) / 140.0;
             d.menu.anim_t = clamp_d(p, 0.0, 1.0);
             menu_render(&d);
             if (d.menu.anim_t < 1.0 && 16 < timeout_ms) timeout_ms = 16;

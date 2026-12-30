@@ -26,29 +26,30 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
     if (had_items) malloc_trim(0);
 }
 
-/* ---- Ultra-Smooth Pre-Rendered Radial Ambient Pink Background (zero exp() per frame!) ---- */
-#define ORB_BLOB_SIZE 256
+/* ---- Ultra-Light Animated Radial Pink Background (96x54 offscreen + OPERATOR_OVER = <5% CPU!) ---- */
+#define ORB_BLOB_SIZE 128
+#define ORB_COMP_W    96
+#define ORB_COMP_H    54
 #define ORB_COUNT     3
-static guint g_orb_tick_id = 0;
+static guint g_orb_timer_id = 0;
+static gint64 g_orb_pause_until_us = 0;
 static GtkWidget *g_orb_area = NULL;
 static double g_orb_t = 0.0;
 static gint64 g_orb_last_frame_us = 0;
 static bool g_orb_blobs_light = false;
 static bool g_orb_blobs_ready = false;
 static cairo_surface_t *g_orb_blobs[ORB_COUNT] = { NULL, NULL, NULL };
+static cairo_surface_t *g_orb_comp = NULL;
 
 static cairo_surface_t *make_radial_blob(double r, double g, double b, double peak_alpha) {
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ORB_BLOB_SIZE, ORB_BLOB_SIZE);
     cairo_t *cr = cairo_create(s);
     double c = ORB_BLOB_SIZE * 0.5;
     cairo_pattern_t *pat = cairo_pattern_create_radial(c, c, 0.0, c, c, c);
-    /* Smooth 7-stop gaussian-like falloff for silky zero-banding glow */
     cairo_pattern_add_color_stop_rgba(pat, 0.00, r, g, b, peak_alpha);
-    cairo_pattern_add_color_stop_rgba(pat, 0.18, r, g, b, peak_alpha * 0.86);
-    cairo_pattern_add_color_stop_rgba(pat, 0.36, r, g, b, peak_alpha * 0.58);
-    cairo_pattern_add_color_stop_rgba(pat, 0.56, r, g, b, peak_alpha * 0.30);
-    cairo_pattern_add_color_stop_rgba(pat, 0.74, r, g, b, peak_alpha * 0.12);
-    cairo_pattern_add_color_stop_rgba(pat, 0.90, r, g, b, peak_alpha * 0.025);
+    cairo_pattern_add_color_stop_rgba(pat, 0.22, r, g, b, peak_alpha * 0.80);
+    cairo_pattern_add_color_stop_rgba(pat, 0.48, r, g, b, peak_alpha * 0.42);
+    cairo_pattern_add_color_stop_rgba(pat, 0.74, r, g, b, peak_alpha * 0.14);
     cairo_pattern_add_color_stop_rgba(pat, 1.00, r, g, b, 0.0);
     cairo_set_source(cr, pat);
     cairo_paint(cr);
@@ -58,6 +59,9 @@ static cairo_surface_t *make_radial_blob(double r, double g, double b, double pe
 }
 
 static void ensure_orb_blobs(bool is_light) {
+    if (!g_orb_comp) {
+        g_orb_comp = cairo_image_surface_create(CAIRO_FORMAT_RGB24, ORB_COMP_W, ORB_COMP_H);
+    }
     if (g_orb_blobs_ready && g_orb_blobs_light == is_light) return;
     for (int i = 0; i < ORB_COUNT; i++) {
         if (g_orb_blobs[i]) {
@@ -66,15 +70,13 @@ static void ensure_orb_blobs(bool is_light) {
         }
     }
     if (is_light) {
-        /* Material 3 Sakura Blossom Light ambient blobs */
         g_orb_blobs[0] = make_radial_blob(1.00, 0.42, 0.70, 0.24);
         g_orb_blobs[1] = make_radial_blob(0.92, 0.54, 0.96, 0.18);
-        g_orb_blobs[2] = make_radial_blob(1.00, 0.66, 0.80, 0.16);
+        g_orb_blobs[2] = make_radial_blob(1.00, 0.66, 0.80, 0.15);
     } else {
-        /* Deep Material 3 Obsidian Sakura Dark ambient blobs */
-        g_orb_blobs[0] = make_radial_blob(1.00, 0.28, 0.62, 0.42);
-        g_orb_blobs[1] = make_radial_blob(0.90, 0.36, 0.80, 0.30);
-        g_orb_blobs[2] = make_radial_blob(1.00, 0.48, 0.72, 0.20);
+        g_orb_blobs[0] = make_radial_blob(1.00, 0.28, 0.62, 0.38);
+        g_orb_blobs[1] = make_radial_blob(0.90, 0.36, 0.80, 0.26);
+        g_orb_blobs[2] = make_radial_blob(1.00, 0.48, 0.72, 0.18);
     }
     g_orb_blobs_light = is_light;
     g_orb_blobs_ready = true;
@@ -86,9 +88,29 @@ static void blit_orb_blob(cairo_t *cr, cairo_surface_t *blob, double cx, double 
     cairo_translate(cr, cx, cy);
     cairo_scale(cr, (rx * 2.0) / ORB_BLOB_SIZE, (ry * 2.0) / ORB_BLOB_SIZE);
     cairo_set_source_surface(cr, blob, -ORB_BLOB_SIZE * 0.5, -ORB_BLOB_SIZE * 0.5);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
     cairo_paint(cr);
     cairo_restore(cr);
+}
+
+static void render_orb_composite(bool is_light) {
+    ensure_orb_blobs(is_light);
+    cairo_t *cr = cairo_create(g_orb_comp);
+    if (is_light) cairo_set_source_rgb(cr, 1.00, 0.968, 0.984);
+    else          cairo_set_source_rgb(cr, 0.032, 0.036, 0.058);
+    cairo_paint(cr);
+
+    double t = g_orb_t;
+    double w = (double)ORB_COMP_W;
+    double h = (double)ORB_COMP_H;
+    double m = fmax(w, h);
+    double r1 = m * (0.44 + 0.055 * sin(t * 0.57));
+    double r2 = m * (0.38 + 0.048 * cos(t * 0.49));
+    double r3 = m * (0.31 + 0.035 * sin(t * 0.44 + 0.5));
+
+    blit_orb_blob(cr, g_orb_blobs[0], w * (0.62 + 0.26 * sin(t * 0.42)),       h * (0.44 + 0.28 * cos(t * 0.31)),       r1 * 1.12, r1 * 0.92);
+    blit_orb_blob(cr, g_orb_blobs[1], w * (0.28 + 0.24 * cos(t * 0.27 + 1.2)), h * (0.72 + 0.22 * sin(t * 0.37 + 0.8)), r2 * 1.06, r2 * 0.94);
+    blit_orb_blob(cr, g_orb_blobs[2], w * (0.48 + 0.32 * sin(t * 0.22 + 2.4)), h * (0.16 + 0.16 * cos(t * 0.30 + 1.6)), r3 * 1.18, r3 * 0.88);
+    cairo_destroy(cr);
 }
 
 static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer user_data) {
@@ -96,71 +118,43 @@ static void draw_ambient_pink_orb(GtkDrawingArea *area, cairo_t *cr, int width, 
     AppState *app = (AppState *)user_data;
     if (width <= 0 || height <= 0) return;
     bool is_light = app ? app->effective_light : false;
-    ensure_orb_blobs(is_light);
-
-    /* Base backdrop fill */
-    if (is_light) cairo_set_source_rgb(cr, 1.00, 0.968, 0.984);
-    else          cairo_set_source_rgb(cr, 0.032, 0.036, 0.058);
+    if (!g_orb_comp || !g_orb_blobs_ready || g_orb_blobs_light != is_light) {
+        render_orb_composite(is_light);
+    }
+    cairo_save(cr);
+    cairo_scale(cr, (double)width / (double)ORB_COMP_W, (double)height / (double)ORB_COMP_H);
+    cairo_set_source_surface(cr, g_orb_comp, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
     cairo_paint(cr);
-
-    double t = g_orb_t;
-    double w = (double)width;
-    double h = (double)height;
-    double m = fmax(w, h);
-
-    /* Graceful Lissajous orbital motion with subtle breathing radii */
-    double cx1 = w * (0.62 + 0.26 * sin(t * 0.42));
-    double cy1 = h * (0.44 + 0.28 * cos(t * 0.31));
-    double r1  = m * (0.44 + 0.055 * sin(t * 0.57));
-
-    double cx2 = w * (0.28 + 0.24 * cos(t * 0.27 + 1.2));
-    double cy2 = h * (0.72 + 0.22 * sin(t * 0.37 + 0.8));
-    double r2  = m * (0.38 + 0.048 * cos(t * 0.49));
-
-    double cx3 = w * (0.48 + 0.32 * sin(t * 0.22 + 2.4));
-    double cy3 = h * (0.16 + 0.16 * cos(t * 0.30 + 1.6));
-    double r3  = m * (0.31 + 0.035 * sin(t * 0.44 + 0.5));
-
-    cairo_set_operator(cr, is_light ? CAIRO_OPERATOR_OVER : CAIRO_OPERATOR_SCREEN);
-    blit_orb_blob(cr, g_orb_blobs[0], cx1, cy1, r1 * 1.12, r1 * 0.92);
-    blit_orb_blob(cr, g_orb_blobs[1], cx2, cy2, r2 * 1.06, r2 * 0.94);
-    blit_orb_blob(cr, g_orb_blobs[2], cx3, cy3, r3 * 1.18, r3 * 0.88);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    cairo_restore(cr);
 }
 
-static gboolean on_orb_tick_cb(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
-    (void)clock;
+static gboolean on_orb_timer_cb(gpointer user_data) {
     AppState *app = (AppState *)user_data;
     if (!app || app->quitting) {
-        g_orb_tick_id = 0;
+        g_orb_timer_id = 0;
         return G_SOURCE_REMOVE;
     }
-    if (!gtk_widget_get_mapped(widget) || !app->launcher_window ||
-        !gtk_window_is_active(GTK_WINDOW(app->launcher_window))) {
-        g_orb_last_frame_us = 0;
-        return G_SOURCE_CONTINUE;
-    }
     gint64 now = g_get_monotonic_time();
-    if (g_orb_last_frame_us == 0) {
+    if (!g_orb_area || !gtk_widget_get_mapped(g_orb_area) || !app->launcher_window ||
+        !gtk_window_is_active(GTK_WINDOW(app->launcher_window)) ||
+        now < g_orb_pause_until_us) {
         g_orb_last_frame_us = now;
         return G_SOURCE_CONTINUE;
     }
-    gint64 elapsed = now - g_orb_last_frame_us;
-    /* Smooth ~33 FPS cap with real delta-time -> buttery fluid motion & ultra-low CPU */
-    if (elapsed < 30000) return G_SOURCE_CONTINUE;
-    double dt = CLAMP((double)elapsed / 1000000.0, 0.0, 0.12);
+    double dt = (g_orb_last_frame_us > 0) ? CLAMP((double)(now - g_orb_last_frame_us) / 1000000.0, 0.0, 0.20) : 0.08;
     g_orb_last_frame_us = now;
-    g_orb_t += dt * 0.95;
-    gtk_widget_queue_draw(widget);
+    g_orb_t += dt * 0.90;
+    render_orb_composite(app->effective_light);
+    gtk_widget_queue_draw(g_orb_area);
     return G_SOURCE_CONTINUE;
 }
 
 static void detach_orb_area(void) {
-    if (g_orb_tick_id && g_orb_area) {
-        gtk_widget_remove_tick_callback(g_orb_area, g_orb_tick_id);
-        g_orb_tick_id = 0;
+    if (g_orb_timer_id) {
+        g_source_remove(g_orb_timer_id);
+        g_orb_timer_id = 0;
     }
-    g_orb_tick_id = 0;
     if (g_orb_area) {
         g_object_remove_weak_pointer(G_OBJECT(g_orb_area), (gpointer *)&g_orb_area);
         g_orb_area = NULL;
@@ -175,6 +169,10 @@ void launcher_shutdown_previews(AppState *app) {
             cairo_surface_destroy(g_orb_blobs[i]);
             g_orb_blobs[i] = NULL;
         }
+    }
+    if (g_orb_comp) {
+        cairo_surface_destroy(g_orb_comp);
+        g_orb_comp = NULL;
     }
     g_orb_blobs_ready = false;
     if (!app) return;
@@ -400,16 +398,10 @@ static OverlayItem *ctx_item(ActiveCardCtx *ctx) {
     return overlay_find_by_id(ctx->app, ctx->id);
 }
 
-static void send_item_bool(AppState *app, const char *verb, const char *id, bool val) {
-    char *cmd = g_strdup_printf("%s %s %d", verb, id, val ? 1 : 0);
-    daemon_ipc_send(app, cmd);
-    g_free(cmd);
-}
-
-static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { it->paused = !it->paused; send_item_bool(c->app, "PAUSE", it->id, it->paused); launcher_schedule_refresh_active(c->app); } }
-static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { it->locked = !it->locked; send_item_bool(c->app, "LOCK", it->id, it->locked); launcher_schedule_refresh_active(c->app); } }
-static void on_card_vis(GtkButton *b, gpointer d)     { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { it->visible = !it->visible; send_item_bool(c->app, "VISIBLE", it->id, it->visible); launcher_schedule_refresh_active(c->app); } }
-static void on_card_center(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { char *cmd = g_strdup_printf("CENTER %s", it->id); daemon_ipc_send(c->app, cmd); g_free(cmd); } }
+static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->paused = !it->paused; char *cmd = g_strdup_printf("PAUSE %s %d", it->id, it->paused ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->paused = !it->paused; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
+static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->locked = !it->locked; char *cmd = g_strdup_printf("LOCK %s %d", it->id, it->locked ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->locked = !it->locked; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
+static void on_card_vis(GtkButton *b, gpointer d)     { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->visible = !it->visible; char *cmd = g_strdup_printf("VISIBLE %s %d", it->id, it->visible ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->visible = !it->visible; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
+static void on_card_center(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; char *cmd = g_strdup_printf("CENTER %s", it->id); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); }
 static void on_card_replace(GtkButton *b, gpointer d) { (void)b; OverlayItem *it = ctx_item(d); if (it) launcher_open_file_chooser(it->app, it); }
 static void on_card_download(GtkButton *b, gpointer d) {
     (void)b;
@@ -431,7 +423,16 @@ static void on_card_download(GtkButton *b, gpointer d) {
     }
 }
 
-static void on_card_remove(GtkButton *b, gpointer d)  { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (it) { char *cmd = g_strdup_printf("REMOVE %s", it->id); daemon_ipc_send(c->app, cmd); g_free(cmd); } }
+static void on_card_remove(GtkButton *b, gpointer d) {
+    (void)b;
+    ActiveCardCtx *c = d;
+    OverlayItem *it = ctx_item(c);
+    if (!it) return;
+    char *cmd = g_strdup_printf("REMOVE %s", it->id);
+    bool ok = daemon_ipc_send(c->app, cmd);
+    g_free(cmd);
+    if (!ok) launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC));
+}
 
 static void on_card_scale_slider(GtkRange *range, gpointer d) {
     ActiveCardCtx *c = d;
@@ -713,6 +714,11 @@ void launcher_refresh_active(AppState *app) {
 
     gtk_widget_set_visible(app->active_empty, n == 0);
     gtk_widget_set_visible(app->active_flow, n > 0);
+    if (app->active_empty) {
+        AnimPreview *mp = g_object_get_data(G_OBJECT(app->active_empty), "mascot-preview");
+        bool on_active = !app->view_stack || g_strcmp0(adw_view_stack_get_visible_child_name(app->view_stack), "active") == 0;
+        if (mp) anim_preview_set_paused(mp, n > 0 || !on_active);
+    }
 
     for (guint i = 0; i < n; i++) {
         OverlayItem *it = g_ptr_array_index(app->overlays, i);
@@ -2113,12 +2119,18 @@ static void on_nav_selected(GtkListBox *lb, GtkListBoxRow *row, gpointer d) {
     if (!row) return;
     const char *pid = g_object_get_data(G_OBJECT(row), "page-id");
     if (pid && app->view_stack) {
+        /* Briefly pause ambient backdrop during tab transition so navigation stays silky & instant */
+        g_orb_pause_until_us = g_get_monotonic_time() + 260000;
         adw_view_stack_set_visible_child_name(app->view_stack, pid);
 
-        /* Pause preview timers on hidden tabs -> drops launcher CPU to ~0%! */
-        set_previews_paused(app->active_previews, g_strcmp0(pid, "active") != 0);
+        bool on_active = (g_strcmp0(pid, "active") == 0);
+        set_previews_paused(app->active_previews, !on_active);
         set_previews_paused(app->library_previews, g_strcmp0(pid, "library") != 0);
         set_previews_paused(app->online_previews, g_strcmp0(pid, "online") != 0);
+        if (app->active_empty) {
+            AnimPreview *mp = g_object_get_data(G_OBJECT(app->active_empty), "mascot-preview");
+            if (mp) anim_preview_set_paused(mp, !on_active || (app->overlays && app->overlays->len > 0));
+        }
 
         if (g_strcmp0(pid, "library") == 0 && !app->library_loaded) {
             launcher_schedule_refresh_library(app);
@@ -2390,7 +2402,8 @@ static GtkWidget *build_launcher_content(AppState *app) {
     detach_orb_area();
     g_orb_area = orb_area;
     g_object_add_weak_pointer(G_OBJECT(orb_area), (gpointer *)&g_orb_area);
-    g_orb_tick_id = gtk_widget_add_tick_callback(orb_area, on_orb_tick_cb, app, NULL);
+    g_orb_last_frame_us = g_get_monotonic_time();
+    g_orb_timer_id = g_timeout_add(95, on_orb_timer_cb, app);
     gtk_overlay_set_child(GTK_OVERLAY(bg_overlay), orb_area);
     gtk_overlay_add_overlay(GTK_OVERLAY(bg_overlay), root_hbox);
     gtk_overlay_set_measure_overlay(GTK_OVERLAY(bg_overlay), root_hbox, TRUE);

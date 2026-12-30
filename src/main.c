@@ -102,6 +102,49 @@ static bool connect_daemon(AppState *app) {
     return false;
 }
 
+static bool try_respawn_daemon(AppState *app) {
+    /* Only auto-respawn on explicit user actions when not quitting */
+    if (!app || app->quitting) return false;
+    static gint64 last_try_us = 0;
+    gint64 now = g_get_monotonic_time();
+    if (last_try_us > 0 && now - last_try_us < 2500000) return false;
+    last_try_us = now;
+
+    /* Respect custom test socket if pointing to a nonexistent dummy path */
+    const char *env_sock = g_getenv("GIFANIMA_SOCK");
+    if (env_sock && env_sock[0] && strstr(env_sock, "none")) return false;
+
+    char *daemon_bin = NULL;
+    const char *appdir = g_getenv("APPDIR");
+    if (appdir && appdir[0]) {
+        char *c = g_build_filename(appdir, "usr", "bin", "gifanima", NULL);
+        if (g_file_test(c, G_FILE_TEST_IS_EXECUTABLE)) daemon_bin = c;
+        else g_free(c);
+    }
+    if (!daemon_bin) {
+        char *self = g_file_read_link("/proc/self/exe", NULL);
+        if (self) {
+            char *dir = g_path_get_dirname(self);
+            char *c = g_build_filename(dir, "gifanima", NULL);
+            if (g_file_test(c, G_FILE_TEST_IS_EXECUTABLE)) daemon_bin = c;
+            else g_free(c);
+            g_free(dir);
+            g_free(self);
+        }
+    }
+    if (!daemon_bin) return false;
+
+    char *argv_d[] = { daemon_bin, "--minimized", NULL };
+    bool spawned = g_spawn_async(NULL, argv_d, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+    g_free(daemon_bin);
+    if (!spawned) return false;
+    for (int i = 0; i < 15; i++) {
+        g_usleep(60000);
+        if (connect_daemon(app)) return true;
+    }
+    return false;
+}
+
 bool daemon_ipc_send(AppState *app, const char *cmd) {
     if (!app || !cmd || !cmd[0]) return false;
     size_t len = strlen(cmd);
@@ -110,10 +153,18 @@ bool daemon_ipc_send(AppState *app, const char *cmd) {
     line[len] = '\n';
     line[len + 1] = '\0';
 
-    /* Try existing socket, or auto-reconnect once on failure */
+    /* Try existing socket, reconnect, or auto-respawn daemon on user action if it died */
     for (int attempt = 0; attempt < 2; attempt++) {
         if (app->daemon_fd < 0 && !connect_daemon(app)) {
-            continue;
+            if (attempt == 0 && strcmp(cmd, "QUIT") != 0 && strcmp(cmd, "REPAIR") != 0) {
+                if (try_respawn_daemon(app)) {
+                    /* reconnected cleanly */
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
         }
         size_t sent = 0;
         bool ok = true;
