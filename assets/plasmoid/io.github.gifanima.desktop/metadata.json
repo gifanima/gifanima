@@ -1,0 +1,19 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "gifanima"
+            }
+        ],
+        "Category": "Graphics",
+        "Description": "GIF animado transparente fixo na área de trabalho do KDE Plasma 6 (imune ao Meta+D)",
+        "Icon": "io.github.gifanima",
+        "Id": "io.github.gifanima.desktop",
+        "License": "MIT",
+        "Name": "gifanima",
+        "Version": "2.10.0",
+        "Website": "https://gifanima.github.io/"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

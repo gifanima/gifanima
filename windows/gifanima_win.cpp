@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.9.3";
-static const wchar_t *APP_VERSION_W = L"2.9.3";
+static const char *APP_VERSION_STR = "2.10.0";
+static const wchar_t *APP_VERSION_W = L"2.10.0";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -3813,7 +3813,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.3").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.10.0").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -4236,7 +4236,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.9.3 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.10.0 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);

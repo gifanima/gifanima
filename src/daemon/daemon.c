@@ -261,6 +261,9 @@ struct _Daemon {
     /* KDE/KWin 6 D-Bus handle (lazy, for showingDesktop / Meta+D & Idle Mode) */
     sd_bus *kwin_bus;
     bool kwin_showing_desktop;
+    bool kde_plasmoid_avail;
+    bool kde_plasmoid_active;
+    bool kde_plasmoid_dirty;
 
     Settings settings;
     Overlay *overlays[MAX_OVERLAYS + MAX_DESPAWN];
@@ -342,6 +345,13 @@ static void daemon_broadcast_state(Daemon *d);
 static void daemon_broadcast_state_except(Daemon *d, int except_fd);
 static int  overlay_active_count(Daemon *d);
 static void overlay_start_flip(Overlay *ov);
+static bool use_kde_plasmoid(Daemon *d);
+static void kde_plasmoid_clear(Daemon *d);
+static void kde_plasmoid_sync(Daemon *d);
+static void kde_plasmoid_schedule(Daemon *d);
+static void mkdir_p(const char *path);
+static void copy_file_if_changed(const char *src, const char *dst);
+static void clamp_overlay_to_screen(Overlay *ov);
 
 /* ---- Hyprland IPC cursorpos (fast 50ms timeout) ---- */
 static bool hypr_get_cursor(int *out_x, int *out_y) {
@@ -478,15 +488,222 @@ static bool niri_has_focused_window(void) {
     return strstr(buf, "\"FocusedWindow\"") != NULL;
 }
 
+static bool use_kde_plasmoid(Daemon *d) {
+    return d && d->kde_plasmoid_avail && !d->settings.always_on_top;
+}
+
+static bool kde_ensure_bus(Daemon *d) {
+    if (!d) return false;
+    if (d->kwin_bus) return true;
+    if (sd_bus_open_user(&d->kwin_bus) < 0) {
+        d->kwin_bus = NULL;
+        return false;
+    }
+    return true;
+}
+
+static void kde_js_escape(FILE *fp, const char *s) {
+    fputc('"', fp);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        if (*p == '\\') fputs("\\\\", fp);
+        else if (*p == '"') fputs("\\\"", fp);
+        else if (*p == '\n') fputs("\\n", fp);
+        else if (*p == '\r') fputs("\\r", fp);
+        else if (*p < 0x20) continue;
+        else fputc((int)*p, fp);
+    }
+    fputc('"', fp);
+}
+
+static bool kde_plasmoid_eval(Daemon *d, const char *js) {
+    if (!d || !js || !kde_ensure_bus(d)) return false;
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = NULL;
+    int r = sd_bus_call_method(d->kwin_bus,
+                               "org.kde.plasmashell",
+                               "/PlasmaShell",
+                               "org.kde.PlasmaShell",
+                               "evaluateScript",
+                               &err,
+                               &reply,
+                               "s",
+                               js);
+    sd_bus_error_free(&err);
+    if (reply) sd_bus_message_unref(reply);
+    return r >= 0;
+}
+
+static void kde_plasmoid_clear(Daemon *d) {
+    if (!d || !d->kde_plasmoid_avail) return;
+    d->kde_plasmoid_active = false;
+    d->kde_plasmoid_dirty = false;
+    kde_plasmoid_eval(d,
+        "var ds = desktops();"
+        "for (var i = 0; i < ds.length; i++) {"
+        "  var ws = ds[i].widgets();"
+        "  for (var j = ws.length - 1; j >= 0; j--) {"
+        "    if (ws[j].type === 'io.github.gifanima.desktop') ws[j].remove();"
+        "  }"
+        "}");
+}
+
+static void kde_plasmoid_schedule(Daemon *d) {
+    if (use_kde_plasmoid(d)) d->kde_plasmoid_dirty = true;
+}
+
+static void kde_plasmoid_install(Daemon *d) {
+    const char *desk = getenv("XDG_CURRENT_DESKTOP");
+    const char *no_p = getenv("GIFANIMA_NO_PLASMOID");
+    if (!desk || !strcasestr(desk, "KDE") || (no_p && no_p[0] == '1')) {
+        d->kde_plasmoid_avail = false;
+        return;
+    }
+    const char *home = getenv("HOME");
+    const char *xd = getenv("XDG_DATA_HOME");
+    char base[600];
+    if (xd && xd[0]) snprintf(base, sizeof(base), "%s/plasma/plasmoids/io.github.gifanima.desktop", xd);
+    else snprintf(base, sizeof(base), "%s/.local/share/plasma/plasmoids/io.github.gifanima.desktop", home ? home : "/tmp");
+
+    char src_base[600];
+    snprintf(src_base, sizeof(src_base), "%s/plasmoid/io.github.gifanima.desktop", d->assets_dir);
+    if (access(src_base, R_OK) != 0) {
+        d->kde_plasmoid_avail = false;
+        return;
+    }
+
+    char dir_cfg[640], dir_ui[640];
+    snprintf(dir_cfg, sizeof(dir_cfg), "%s/contents/config", base);
+    snprintf(dir_ui, sizeof(dir_ui), "%s/contents/ui", base);
+    mkdir_p(dir_cfg);
+    mkdir_p(dir_ui);
+
+    const char *rel[] = { "metadata.json", "contents/config/main.xml", "contents/ui/main.qml" };
+    for (size_t i = 0; i < 3; i++) {
+        char sp[720], dp[720];
+        snprintf(sp, sizeof(sp), "%s/%s", src_base, rel[i]);
+        snprintf(dp, sizeof(dp), "%s/%s", base, rel[i]);
+        copy_file_if_changed(sp, dp);
+    }
+
+    /* Check org.kde.plasmashell responds cleanly */
+    if (!kde_ensure_bus(d)) {
+        d->kde_plasmoid_avail = false;
+        return;
+    }
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    int r = sd_bus_call_method(d->kwin_bus,
+                               "org.kde.plasmashell",
+                               "/PlasmaShell",
+                               "org.freedesktop.DBus.Peer",
+                               "Ping",
+                               &err,
+                               NULL,
+                               "");
+    sd_bus_error_free(&err);
+    d->kde_plasmoid_avail = (r >= 0);
+}
+
+static void kde_plasmoid_sync(Daemon *d) {
+    if (!d || !d->kde_plasmoid_avail) return;
+    d->kde_plasmoid_dirty = false;
+    if (d->settings.always_on_top) {
+        if (d->kde_plasmoid_active) kde_plasmoid_clear(d);
+        return;
+    }
+
+    char *js = NULL;
+    size_t js_len = 0;
+    FILE *fp = open_memstream(&js, &js_len);
+    if (!fp) return;
+
+    fputs(
+        "var ds = desktops();"
+        "if (ds.length > 0) {"
+        "  var desk = ds[0];"
+        "  var existing = {};"
+        "  for (var i = 0; i < ds.length; i++) {"
+        "    var ws = ds[i].widgets();"
+        "    for (var j = ws.length - 1; j >= 0; j--) {"
+        "      if (ws[j].type === 'io.github.gifanima.desktop') {"
+        "        ws[j].currentConfigGroup = ['General'];"
+        "        var oid = ws[j].readConfig('overlayId', '');"
+        "        if (oid && !existing[oid]) existing[oid] = ws[j];"
+        "        else ws[j].remove();"
+        "      }"
+        "    }"
+        "  }"
+        "  var keep = {};"
+        "  var items = [", fp);
+
+    int written = 0;
+    for (int i = 0; i < d->overlay_count; i++) {
+        Overlay *ov = d->overlays[i];
+        if (!ov || ov->removing || !ov->visible || d->all_hidden) continue;
+        clamp_overlay_to_screen(ov);
+        bool is_paused = (ov->paused || d->all_paused || d->idle_paused);
+        fprintf(fp, "%s{id:", written > 0 ? "," : "");
+        kde_js_escape(fp, ov->id);
+        fputs(",name:", fp); kde_js_escape(fp, ov->name);
+        fputs(",path:", fp); kde_js_escape(fp, ov->path);
+        fprintf(fp,
+            ",x:%d,y:%d,w:%d,h:%d,paused:%s,locked:%s,flip:%s,pix:%s,op:%.3f,spd:%.3f}",
+            ov->x, ov->y, ov->surf_w, ov->surf_h,
+            is_paused ? "true" : "false",
+            ov->locked ? "true" : "false",
+            ov->flip_x ? "true" : "false",
+            ov->pixel_art ? "true" : "false",
+            clamp_d(ov->opacity, 0.15, 1.0),
+            clamp_d(ov->speed, 0.25, 3.0));
+        written++;
+    }
+
+    fputs("];"
+          "  var sock = ", fp);
+    kde_js_escape(fp, d->sock_path);
+    fputs(";"
+        "  for (var k = 0; k < items.length; k++) {"
+        "    var it = items[k];"
+        "    keep[it.id] = true;"
+        "    var w = existing[it.id];"
+        "    if (!w) {"
+        "      w = desk.addWidget('io.github.gifanima.desktop', it.x, it.y, it.w, it.h);"
+        "    }"
+        "    w.currentConfigGroup = ['General'];"
+        "    var dirty = false;"
+        "    function upd(key, val) {"
+        "      if (String(w.readConfig(key, '')) !== String(val)) { w.writeConfig(key, val); dirty = true; }"
+        "    }"
+        "    upd('overlayId', it.id);"
+        "    upd('name', it.name);"
+        "    upd('filePath', it.path);"
+        "    upd('visibleOnDesktop', true);"
+        "    upd('paused', it.paused);"
+        "    upd('locked', it.locked);"
+        "    upd('flipX', it.flip);"
+        "    upd('pixelArt', it.pix);"
+        "    upd('gifOpacity', it.op);"
+        "    upd('gifSpeed', it.spd);"
+        "    upd('sockPath', sock);"
+        "    if (dirty) w.reloadConfig();"
+        "  }"
+        "  for (var oid2 in existing) {"
+        "    if (!keep[oid2]) existing[oid2].remove();"
+        "  }"
+        "}", fp);
+
+    fclose(fp);
+    if (js) {
+        if (kde_plasmoid_eval(d, js)) {
+            d->kde_plasmoid_active = (written > 0);
+        }
+        free(js);
+    }
+}
+
 static bool kwin_query_showing_desktop(Daemon *d, bool *out_showing) {
     const char *desk = getenv("XDG_CURRENT_DESKTOP");
     if (!desk || !strcasestr(desk, "KDE")) return false;
-    if (!d->kwin_bus) {
-        if (sd_bus_open_user(&d->kwin_bus) < 0) {
-            d->kwin_bus = NULL;
-            return false;
-        }
-    }
+    if (!kde_ensure_bus(d)) return false;
     int showing = 0;
     sd_bus_error err = SD_BUS_ERROR_NULL;
     int r = sd_bus_get_property_trivial(d->kwin_bus,
@@ -512,7 +729,7 @@ static void update_idle_state_except(Daemon *d, int except_fd) {
         /* NEVER map/recreate layer_surfaces while KWin showingDesktop == true,
          * because KWin cancels Show Desktop and raises all normal windows back up.
          * Only refresh overlays once returning from Show Desktop. */
-        if (!kwin_sd && !d->settings.always_on_top && !d->all_hidden) {
+        if (!kwin_sd && !d->settings.always_on_top && !d->all_hidden && !use_kde_plasmoid(d)) {
             for (int i = 0; i < d->overlay_count; i++) {
                 Overlay *ov = d->overlays[i];
                 if (ov && !ov->removing && ov->visible && ov->configured) {
@@ -543,6 +760,7 @@ static void update_idle_state_except(Daemon *d, int except_fd) {
                 d->overlays[i]->next_frame_ms = t + 20;
             }
         }
+        kde_plasmoid_schedule(d);
         daemon_broadcast_state_except(d, except_fd);
     }
 }
@@ -1542,6 +1760,11 @@ static void clamp_overlay_to_screen(Overlay *ov) {
 
 static void overlay_create_wl(Overlay *ov) {
     Daemon *d = ov->d;
+    if (use_kde_plasmoid(d)) {
+        overlay_destroy_wl(ov);
+        kde_plasmoid_schedule(d);
+        return;
+    }
     if (!d->compositor || !d->layer_shell || !d->shm) return;
     if (ov->surface) return;
     if (!ov->visible || d->all_hidden) return;
@@ -2696,7 +2919,22 @@ static void on_out_geom(void *d, struct wl_output *o, int32_t x, int32_t y, int3
     (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph; (void)sub; (void)mk; (void)md; (void)tr;
 }
 static void overlay_repair_all(Daemon *d, bool force_restack) {
-    if (!d || d->all_hidden) return;
+    if (!d) return;
+    if (use_kde_plasmoid(d)) {
+        if (d->menu.open) menu_close(d);
+        d->dragging = false;
+        d->drag_item = NULL;
+        d->ptr_overlay = NULL;
+        for (int i = 0; i < d->overlay_count; i++) {
+            if (d->overlays[i]) overlay_destroy_wl(d->overlays[i]);
+        }
+        kde_plasmoid_schedule(d);
+        return;
+    }
+    if (d->kde_plasmoid_active) {
+        kde_plasmoid_clear(d);
+    }
+    if (d->all_hidden) return;
     uint32_t want_layer = d->settings.always_on_top
         ? ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY
         : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
@@ -2943,6 +3181,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         daemon_broadcast_state_except(d, reply_fd);
     } else if (strcmp(line, "PAUSE_ALL") == 0) {
         d->all_paused = !d->all_paused;
+        kde_plasmoid_schedule(d);
         sd_tray_refresh(d->tray);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
@@ -2953,6 +3192,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             if (d->all_hidden) overlay_destroy_wl(d->overlays[i]);
             else overlay_create_wl(d->overlays[i]);
         }
+        kde_plasmoid_schedule(d);
         sd_tray_refresh(d->tray);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
@@ -2960,6 +3200,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         for (int i = 0; i < d->overlay_count; i++) {
             if (!d->overlays[i]->removing) overlay_center(d->overlays[i]);
         }
+        kde_plasmoid_schedule(d);
         ipc_reply(reply_fd, "OK\n");
     } else if (strcmp(line, "CLEAR_ALL") == 0) {
         if (d->menu.open) menu_close(d);
@@ -2982,6 +3223,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         d->all_hidden = false;
         d->all_paused = false;
         save_config(d);
+        kde_plasmoid_schedule(d);
         sd_tray_refresh(d->tray);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
@@ -3050,18 +3292,21 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         ov->need_redraw = true;
         overlay_commit(ov);
         save_config(d);
+        kde_plasmoid_schedule(d);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
     } else if (strncmp(line, "REMOVE ", 7) == 0) {
         Overlay *ov = overlay_find(d, line + 7);
         if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
         overlay_remove(d, ov, false, reply_fd);
+        kde_plasmoid_schedule(d);
         ipc_reply(reply_fd, "OK\n");
     } else if (strncmp(line, "FLIP ", 5) == 0) {
         Overlay *ov = overlay_find(d, line + 5);
         if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
         overlay_start_flip(ov);
         save_config(d);
+        kde_plasmoid_schedule(d);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
     } else if (strncmp(line, "PAUSE ", 6) == 0) {
@@ -3072,6 +3317,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             ov->paused = (v != 0);
             if (!ov->paused) ov->next_frame_ms = now_ms() + (uint64_t)(stream_anim_delay_ms(ov->anim) / ov->speed);
             save_config(d);
+            kde_plasmoid_schedule(d);
             ipc_reply(reply_fd, "OK\n");
             daemon_broadcast_state_except(d, reply_fd);
         } else ipc_reply(reply_fd, "ERR bad_args\n");
@@ -3082,6 +3328,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
             ov->locked = (v != 0);
             save_config(d);
+            kde_plasmoid_schedule(d);
             ipc_reply(reply_fd, "OK\n");
             daemon_broadcast_state_except(d, reply_fd);
         } else ipc_reply(reply_fd, "ERR bad_args\n");
@@ -3094,6 +3341,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             if (ov->visible) overlay_create_wl(ov);
             else overlay_destroy_wl(ov);
             save_config(d);
+            kde_plasmoid_schedule(d);
             ipc_reply(reply_fd, "OK\n");
             daemon_broadcast_state_except(d, reply_fd);
         } else ipc_reply(reply_fd, "ERR bad_args\n");
@@ -3103,6 +3351,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             Overlay *ov = overlay_find(d, id);
             if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
             overlay_set_scale(ov, v);
+            kde_plasmoid_schedule(d);
             ipc_reply(reply_fd, "OK\n");
         } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "CENTER ", 7) == 0) {
@@ -3110,6 +3359,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
         if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
         overlay_center(ov);
         save_config(d);
+        kde_plasmoid_schedule(d);
         ipc_reply(reply_fd, "OK\n");
         daemon_broadcast_state_except(d, reply_fd);
     } else {
@@ -3205,13 +3455,18 @@ int main(int argc, char **argv) {
     /* Load config & spawn overlays */
     load_config(&d);
     refresh_effective_theme(&d);
+    kde_plasmoid_install(&d);
     d.hypr_ev_fd = hypr_open_event_socket();
     update_idle_state(&d);
     if (opt_add && opt_add[0]) {
         overlay_add(&d, opt_add, NULL, "local", false, NULL, true, NULL, 0);
         save_config(&d);
     }
-    for (int i = 0; i < d.overlay_count; i++) overlay_create_wl(d.overlays[i]);
+    if (use_kde_plasmoid(&d)) {
+        kde_plasmoid_sync(&d);
+    } else {
+        for (int i = 0; i < d.overlay_count; i++) overlay_create_wl(d.overlays[i]);
+    }
     /* On reboot in Desktop mode, desktop widgets (e.g. ryoku-widgets) may map AFTER us on LAYER_BOTTOM
      * and swallow pointer events. Re-create surfaces once after 5s so we sit cleanly above them. */
     if (!d.settings.always_on_top && d.overlay_count > 0) {
@@ -3402,6 +3657,9 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (d.kde_plasmoid_dirty) {
+            kde_plasmoid_sync(&d);
+        }
         if (d.dirty_save) {
             if (tnow >= d.save_deadline_ms) save_config(&d);
             else {
@@ -3514,6 +3772,9 @@ int main(int argc, char **argv) {
         }
     }
     save_config(&d);
+    if (d.kde_plasmoid_avail && d.kde_plasmoid_active) {
+        kde_plasmoid_clear(&d);
+    }
     menu_close(&d);
     while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);
     sd_tray_free(d.tray);
