@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.10.1-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.1" />
+    <img src="https://img.shields.io/badge/v2.10.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.2" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,11 +58,10 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.10.1
+## Novidades da v2.10.2
 
-- **Modo ocioso corrigido no KDE Plasma 6:** substitui a checagem antiga por um listener nativo em tempo real (`org.kde.KWin.showingDesktopChanged` + script KWin 6 leve via D-Bus monitorando `workspace.activeWindow`). O GIF agora retoma **imediatamente** ao sair do foco de janelas normais, minimizar tudo, clicar na área de trabalho, apertar `Meta+D` ou desligar o modo ocioso.
-- **Mover e redimensionar GIF direto na área de trabalho (KDE Plasma 6):** agora basta **arrastar com o botão esquerdo** para reposicionar o GIF (com `MOVE <id> <x> <y>`, salvo em `config.json`, sem animação de *bounce* ao soltar) e usar o **scroll** para redimensionar. Também inclui a opção **Centralizar** no menu de contexto do desktop.
-- Atualização byte-a-byte do plasmoid embutido (`io.github.gifanima.desktop` v2.10.1) ao iniciar.
+- **Corrigido GIF "fantasma" que reaparecia ao remover ou clicar em botões (KDE Plasma 6):** o menu de contexto exibia dois botões de remover — o nativo do Plasma (que ocultava o widget localmente sem avisar o `gifanima`, fazendo ele reaparecer no próximo clique em qualquer botão) e o do app. Agora o `Plasmoid.setInternalAction("remove", ...)` substitui o botão nativo do Plasma por um **único** botão **Remover GIF** que sempre remove do daemon e do `config.json`.
+- **Interface mais limpa:** removidos os botões **Travar / Destravar** do menu de contexto na área de trabalho (KDE Plasma 6), do mini painel de botão direito, dos cards ativos (agora com 4 ações essenciais: Pausar, Topo/Área de trabalho, Baixar e Remover) e a opção *Travar novos GIFs* nas Configurações, tanto no Linux quanto no Windows.
 
 ## Como compilar
 

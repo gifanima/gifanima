@@ -551,7 +551,6 @@ static OverlayItem *ctx_item(ActiveCardCtx *ctx) {
 }
 
 static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->paused = !it->paused; char *cmd = g_strdup_printf("PAUSE %s %d", it->id, it->paused ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->paused = !it->paused; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
-static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->locked = !it->locked; char *cmd = g_strdup_printf("LOCK %s %d", it->id, it->locked ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->locked = !it->locked; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
 static void send_opt_str(AppState *app, const char *key, const char *val);
 static void send_opt_bool(AppState *app, const char *key, bool val);
 static void notify_daemon_settings(AppState *app);
@@ -953,7 +952,7 @@ void launcher_refresh_active(AppState *app) {
         gtk_box_append(GTK_BOX(sz_row), slider);
         gtk_box_append(GTK_BOX(card), sz_row);
 
-        /* Minimal essential action toolbar: Pause, Lock, Top/Desktop, Download, Remove */
+        /* Minimal essential action toolbar: Pause, Top/Desktop, Download, Remove */
         GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         gtk_box_set_homogeneous(GTK_BOX(bar), TRUE);
 
@@ -962,12 +961,6 @@ void launcher_refresh_active(AppState *app) {
         gtk_widget_set_tooltip_text(bp, T(app, it->paused ? STR_TT_RESUME : STR_TT_PAUSE));
         g_signal_connect_data(bp, "clicked", G_CALLBACK(on_card_pause), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bp);
-
-        GtkWidget *bl = gtk_button_new_from_icon_name(it->locked ? "changes-prevent-symbolic" : "changes-allow-symbolic");
-        gtk_widget_add_css_class(bl, "flat");
-        gtk_widget_set_tooltip_text(bl, T(app, it->locked ? STR_TT_UNLOCK : STR_TT_LOCK));
-        g_signal_connect_data(bl, "clicked", G_CALLBACK(on_card_lock), active_ctx_new(app, it->id), active_ctx_free, 0);
-        gtk_box_append(GTK_BOX(bar), bl);
 
         GtkWidget *btop = gtk_button_new_from_icon_name(app->settings.always_on_top ? "gifanima-layers-symbolic" : "gifanima-desktop-symbolic");
         gtk_widget_add_css_class(btop, "flat");
@@ -1686,12 +1679,6 @@ static void on_sw_idle(GObject *obj, GParamSpec *p, gpointer d) {
     app->settings.idle_mode = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
     send_opt_bool(app, "idle_mode", app->settings.idle_mode);
 }
-static void on_sw_locknew(GObject *obj, GParamSpec *p, gpointer d) {
-    (void)p; AppState *app = d;
-    if (app->rebuilding_ui) return;
-    app->settings.lock_new_gifs = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
-    send_opt_bool(app, "lock_new_gifs", app->settings.lock_new_gifs);
-}
 static void on_sw_restore(GObject *obj, GParamSpec *p, gpointer d) {
     (void)p; AppState *app = d;
     if (app->rebuilding_ui) return;
@@ -2198,13 +2185,6 @@ static GtkWidget *build_settings_page(AppState *app) {
     app->idle_switch_row = sw_idle;
     update_idle_row_sensitivity(app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_idle);
-
-    GtkWidget *sw_lock = adw_switch_row_new();
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_lock), T(app, STR_SET_LOCKNEW));
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_lock), T(app, STR_SET_LOCKNEW_SUB));
-    adw_switch_row_set_active(ADW_SWITCH_ROW(sw_lock), app->settings.lock_new_gifs);
-    g_signal_connect(sw_lock, "notify::active", G_CALLBACK(on_sw_locknew), app);
-    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_lock);
 
     GtkWidget *sw_scr = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_scr), T(app, STR_SET_SCROLL));

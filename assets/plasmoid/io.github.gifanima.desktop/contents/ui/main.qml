@@ -11,13 +11,12 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     compactRepresentation: null
     toolTipMainText: Plasmoid.configuration.name || "gifanima"
-    toolTipSubText: root.isLocked ? "Posição travada" : "Arraste para mover • Scroll para redimensionar"
+    toolTipSubText: "Arraste para mover • Scroll para redimensionar"
 
     readonly property string overlayId: Plasmoid.configuration.overlayId
     readonly property string filePath: Plasmoid.configuration.filePath
     readonly property bool visOnDesk: Plasmoid.configuration.visibleOnDesktop
     readonly property bool isPaused: Plasmoid.configuration.paused
-    readonly property bool isLocked: Plasmoid.configuration.locked
     readonly property bool isFlipped: Plasmoid.configuration.flipX
     readonly property bool isPixelArt: Plasmoid.configuration.pixelArt
     readonly property real gifOpacity: Math.max(0.15, Math.min(1.0, Plasmoid.configuration.gifOpacity))
@@ -41,13 +40,16 @@ PlasmoidItem {
 
     readonly property string fileUrl: encodeFileUrl(filePath)
 
+    property int ipcSeq: 0
+
     function sendIpc(cmd) {
         if (!sockPath || sockPath.length === 0) return;
         const safeSock = sockPath.replace(/'/g, "'\\''");
         const safeCmd = cmd.replace(/'/g, "'\\''");
+        root.ipcSeq++;
         ipcExec.connectSource(
             "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(1.5); " +
-            "s.connect('" + safeSock + "'); s.sendall(b'" + safeCmd + "\\n'); s.close()\""
+            "s.connect('" + safeSock + "'); s.sendall(b'" + safeCmd + "\\n'); s.close()\" # " + root.ipcSeq
         );
     }
 
@@ -96,18 +98,27 @@ PlasmoidItem {
         }
     }
 
+    PlasmaCore.Action {
+        id: removeAction
+        text: "Remover GIF"
+        icon.name: "user-trash-symbolic"
+        onTriggered: {
+            if (root.overlayId.length > 0) {
+                root.sendIpc("REMOVE " + root.overlayId);
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        Plasmoid.setInternalAction("remove", removeAction);
+    }
+
     Plasmoid.contextualActions: [
         PlasmaCore.Action {
             text: root.isPaused ? "Retomar GIF" : "Pausar GIF"
             icon.name: root.isPaused ? "media-playback-start-symbolic" : "media-playback-pause-symbolic"
             visible: root.overlayId.length > 0
             onTriggered: root.sendIpc("PAUSE " + root.overlayId + " " + (root.isPaused ? "0" : "1"))
-        },
-        PlasmaCore.Action {
-            text: root.isLocked ? "Destravar posição" : "Travar posição"
-            icon.name: root.isLocked ? "changes-allow-symbolic" : "changes-prevent-symbolic"
-            visible: root.overlayId.length > 0
-            onTriggered: root.sendIpc("LOCK " + root.overlayId + " " + (root.isLocked ? "0" : "1"))
         },
         PlasmaCore.Action {
             text: "Espelhar"
@@ -130,12 +141,6 @@ PlasmoidItem {
             text: "Abrir gifanima"
             icon.name: "io.github.gifanima"
             onTriggered: root.sendIpc("SHOW")
-        },
-        PlasmaCore.Action {
-            text: "Remover GIF"
-            icon.name: "user-trash-symbolic"
-            visible: root.overlayId.length > 0
-            onTriggered: root.sendIpc("REMOVE " + root.overlayId)
         }
     ]
 
@@ -216,7 +221,7 @@ PlasmoidItem {
             acceptedButtons: Qt.LeftButton
             hoverEnabled: true
             preventStealing: true
-            cursorShape: root.isLocked ? Qt.ArrowCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
 
             property Item host: null
             property real startHostX: 0
@@ -251,7 +256,7 @@ PlasmoidItem {
             }
 
             onPositionChanged: function(mouse) {
-                if (!pressed || root.isLocked || !container.userDragging) return;
+                if (!pressed || !container.userDragging) return;
                 var dx = 0, dy = 0;
                 if (host && host.parent) {
                     var p = mapToItem(host.parent, mouse.x, mouse.y);

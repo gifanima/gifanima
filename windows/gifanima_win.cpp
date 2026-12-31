@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.10.1";
-static const wchar_t *APP_VERSION_W = L"2.10.1";
+static const char *APP_VERSION_STR = "2.10.2";
+static const wchar_t *APP_VERSION_W = L"2.10.2";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -1589,7 +1589,7 @@ static OverlayItem *add_overlay(const std::wstring &path, const std::wstring &na
     }
     ov->opacity = std::clamp(G.settings.default_opacity, 0.15, 1.0);
     ov->speed   = std::clamp(G.settings.default_speed, 0.25, 3.0);
-    ov->locked  = G.settings.lock_new_gifs;
+    ov->locked  = false;
     ov->visible = true;
     ov->despawn_tilt_dir = (G.seq & 1) ? 1.0 : -1.0;
     if (fixed_id.empty()) {
@@ -1950,7 +1950,7 @@ static void load_config() {
                     ov->opacity = std::clamp(json_extract_num(obj, "opacity", ov->opacity), 0.15, 1.0);
                     ov->speed   = std::clamp(json_extract_num(obj, "speed", ov->speed), 0.25, 3.0);
                     ov->paused  = json_extract_bool(obj, "paused", false);
-                    ov->locked  = json_extract_bool(obj, "locked", false);
+                    ov->locked  = false;
                     ov->visible = json_extract_bool(obj, "visible", true);
                     ov->flip_x  = json_extract_bool(obj, "flip_x", false);
                     overlay_compute_size(ov);
@@ -2242,17 +2242,14 @@ static void ctx_build_layout(OverlayItem *ov) {
     // Header live scale reset pill
     m.hits.push_back({{m.width - pad - 50, 12, m.width - pad, 33}, CA_SCALE_RESET, 1.0, L"100%", false, false});
 
-    // Quick-action icon dock (4 evenly spaced tiles)
+    // Quick-action icon dock (3 evenly spaced tiles)
     int y = 49;
     int gap = 6;
-    int tw = (cw - gap * 3) / 4; // 53 exact
+    int tw = (cw - gap * 2) / 3;
     int th = 46;
     int tx = pad;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_PAUSE, 0,
                       TW(ov->paused ? STR_CTX_PLAY : STR_CTX_PAUSE), false, ov->paused});
-    tx += tw + gap;
-    m.hits.push_back({{tx, y, tx + tw, y + th}, CA_LOCK, 0,
-                      TW(ov->locked ? STR_CTX_LOCKED : STR_CTX_LOCK), false, ov->locked});
     tx += tw + gap;
     m.hits.push_back({{tx, y, tx + tw, y + th}, CA_ONTOP, 0,
                       TW(G.settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM), false, G.settings.always_on_top});
@@ -3813,7 +3810,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.10.1").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.10.2").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -4001,23 +3998,22 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
                 }
                 G.hits.push_back({slrc, HK_ACT_SLIDER, (int)i, ""});
 
-                // Minimal essential toolbar: Pause, Lock, Top/Desktop, Download, Remove
-                int abw = (card_w - 24 - 16) / 5;
+                // Minimal essential toolbar: Pause, Top/Desktop, Download, Remove
+                int abw = (card_w - 24 - 12) / 4;
                 int aby = y + 224;
                 draw_btn(hdc, {x + 12 + 0 * (abw + 4), aby, x + 12 + 0 * (abw + 4) + abw, aby + 28}, TW(ov->paused ? STR_ACT_PLAY : STR_ACT_PAUSE), false, HK_ACT_PAUSE, (int)i);
-                draw_btn(hdc, {x + 12 + 1 * (abw + 4), aby, x + 12 + 1 * (abw + 4) + abw, aby + 28}, TW(ov->locked ? STR_ACT_UNLOCK : STR_ACT_LOCK), false, HK_ACT_LOCK, (int)i);
                 {
-                    RECT trc{x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28};
+                    RECT trc{x + 12 + 1 * (abw + 4), aby, x + 12 + 1 * (abw + 4) + abw, aby + 28};
                     draw_btn(hdc, trc, L"", false, HK_ACT_ONTOP, (int)i);
                     COLORREF tc = G.settings.always_on_top ? CLR_PINK : CLR_TEXT;
                     draw_ui_icon(hdc, HK_ACT_ONTOP, (REAL)(trc.left + trc.right) * 0.5f, (REAL)(trc.top + trc.bottom) * 0.5f, 13.0f, tc);
                 }
                 {
-                    RECT dlrc{x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28};
+                    RECT dlrc{x + 12 + 2 * (abw + 4), aby, x + 12 + 2 * (abw + 4) + abw, aby + 28};
                     draw_btn(hdc, dlrc, L"", false, HK_ACT_DL, (int)i);
                     draw_ui_icon(hdc, HK_ACT_DL, (REAL)(dlrc.left + dlrc.right) * 0.5f, (REAL)(dlrc.top + dlrc.bottom) * 0.5f, 13.0f, CLR_TEXT);
                 }
-                draw_btn(hdc, {x + 12 + 4 * (abw + 4), aby, x + 12 + 4 * (abw + 4) + abw, aby + 28}, L"X", false, HK_ACT_DEL, (int)i);
+                draw_btn(hdc, {x + 12 + 3 * (abw + 4), aby, x + 12 + 3 * (abw + 4) + abw, aby + 28}, L"X", false, HK_ACT_DEL, (int)i);
             }
             int rows = ((int)G.overlays.size() + cols - 1) / cols;
             G.content_h = top + rows * (card_h + 14) + 20;
@@ -4225,18 +4221,17 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_IDLE),
                         TW(G.settings.always_on_top ? STR_SET_IDLE_DISABLED_SUB : STR_SET_IDLE_SUB),
                         G.settings.idle_mode && !G.settings.always_on_top, HK_SET_IDLE, 3, !G.settings.always_on_top); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_LOCKNEW), TW(STR_SET_LOCKNEW_SUB), G.settings.lock_new_gifs, HK_SET_LOCKNEW, 4); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_SCROLL), TW(STR_SET_SCROLL_SUB), G.settings.scroll_resize, HK_SET_SCROLL, 5); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_RESTORE), TW(STR_SET_RESTORE_SUB), G.settings.restore_session, HK_SET_RESTORE, 6); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_WIN), TW(STR_SET_AUTO_WIN_SUB), G.settings.autostart, HK_SET_AUTO, 7); y += 72;
-        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_UPDATE), TW(STR_SET_AUTO_UPDATE_SUB), G.settings.auto_update, HK_SET_AUTO_UPD, 8);
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_SCROLL), TW(STR_SET_SCROLL_SUB), G.settings.scroll_resize, HK_SET_SCROLL, 4); y += 72;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_RESTORE), TW(STR_SET_RESTORE_SUB), G.settings.restore_session, HK_SET_RESTORE, 5); y += 72;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_WIN), TW(STR_SET_AUTO_WIN_SUB), G.settings.autostart, HK_SET_AUTO, 6); y += 72;
+        draw_toggle_row(hdc, CX, y, CW, TW(STR_SET_AUTO_UPDATE), TW(STR_SET_AUTO_UPDATE_SUB), G.settings.auto_update, HK_SET_AUTO_UPD, 7);
         G.content_h = y + G.scroll_y + 96;
     } else if (G.tab == TAB_ABOUT) {
         int cy = std::max(56, (H - 310) / 2);
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.10.1 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.10.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);

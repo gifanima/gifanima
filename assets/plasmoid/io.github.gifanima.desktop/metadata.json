@@ -12,7 +12,7 @@
         "Id": "io.github.gifanima.desktop",
         "License": "MIT",
         "Name": "gifanima",
-        "Version": "2.10.1",
+        "Version": "2.10.2",
         "Website": "https://gifanima.github.io/"
     },
     "X-Plasma-API-Minimum-Version": "6.0"

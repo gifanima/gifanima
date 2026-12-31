@@ -1381,7 +1381,7 @@ static Overlay *overlay_add(Daemon *d, const char *path, const char *name, const
     ov->opacity = clamp_d(d->settings.default_opacity, 0.15, 1.0);
     ov->speed = clamp_d(d->settings.default_speed, 0.25, 3.0);
     ov->paused = false;
-    ov->locked = d->settings.lock_new_gifs;
+    ov->locked = false;
     ov->visible = true;
     ov->despawn_tilt_dir = (d->id_seq & 1) ? 1.0 : -1.0;
     ov->surf_w = clamp_i((int)lround((double)stream_anim_width(sa) * ov->scale), 24, 2400);
@@ -1533,7 +1533,7 @@ static void load_config(Daemon *d) {
                         ov->opacity = clamp_d(json_read_num(item_json, "opacity", ov->opacity), 0.15, 1.0);
                         ov->speed = clamp_d(json_read_num(item_json, "speed", ov->speed), 0.25, 3.0);
                         ov->paused = json_read_bool(item_json, "paused", false);
-                        ov->locked = json_read_bool(item_json, "locked", false);
+                        ov->locked = false;
                         ov->visible = json_read_bool(item_json, "visible", true);
                         ov->flip_x = json_read_bool(item_json, "flip_x", false);
                         ov->skip_spawn_anim = true;
@@ -2064,7 +2064,7 @@ static void build_menu_layout(PopupMenu *m) {
 
     /* Quick-action icon dock */
     int y = 49;
-    int n_tiles = anim ? 4 : 3;
+    int n_tiles = anim ? 3 : 2;
     int gap = 6;
     int tw = (cw - gap * (n_tiles - 1)) / n_tiles;
     int th = 46;
@@ -2074,9 +2074,6 @@ static void build_menu_layout(PopupMenu *m) {
                 tr_lang(lang, ov->paused ? STR_CTX_PLAY : STR_CTX_PAUSE), false, ov->paused);
         tx += tw + gap;
     }
-    add_hit(m, MACT_LOCK, tx, y, tw, th, 0,
-            tr_lang(lang, ov->locked ? STR_CTX_LOCKED : STR_CTX_LOCK), false, ov->locked);
-    tx += tw + gap;
     add_hit(m, MACT_ONTOP, tx, y, tw, th, 0,
             tr_lang(lang, ov->d->settings.always_on_top ? STR_CTX_TOP : STR_CTX_BOTTOM), false, ov->d->settings.always_on_top);
     tx += tw + gap;

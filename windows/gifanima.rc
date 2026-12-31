@@ -24,11 +24,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "gifanima"
             VALUE "FileDescription", "gifanima - GIFs Animados Transparentes na Tela"
-            VALUE "FileVersion", "2.10.1"
+            VALUE "FileVersion", "2.10.2"
             VALUE "InternalName", "gifanima"
             VALUE "OriginalFilename", "gifanima.exe"
             VALUE "ProductName", "gifanima"
-            VALUE "ProductVersion", "2.10.1"
+            VALUE "ProductVersion", "2.10.2"
         END
     END
     BLOCK "VarFileInfo"
