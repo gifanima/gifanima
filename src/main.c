@@ -61,6 +61,12 @@ static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer u
     }
     if (n > 0) {
         buf[n] = '\0';
+        if (strstr(buf, "QUIT")) {
+            app->quitting = true;
+            close_daemon_conn(app);
+            if (app->gtk_app) g_application_quit(G_APPLICATION(app->gtk_app));
+            return G_SOURCE_REMOVE;
+        }
         const char *cp = strstr(buf, "CHANGED");
         if (cp) {
             int a = 0, b = 0;

@@ -55,8 +55,8 @@
 #define DWMWCP_ROUND 2
 #endif
 
-static const char *APP_VERSION_STR = "2.9.2";
-static const wchar_t *APP_VERSION_W = L"2.9.2";
+static const char *APP_VERSION_STR = "2.9.3";
+static const wchar_t *APP_VERSION_W = L"2.9.3";
 static const char *APP_RELEASES_API = "https://api.github.com/repos/gifanima/gifanima/releases/latest";
 
 using namespace Gdiplus;
@@ -3813,7 +3813,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
     SelectObject(hdc, G.fSm);
     SetTextColor(hdc, CLR_PINK);
     RECT bsr{76, 42, SB_W - 12, 58};
-    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.2").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(hdc, (TW(STR_BRAND_SUB_DESKTOP) + L" • v2.9.3").c_str(), -1, &bsr, DT_LEFT | DT_SINGLELINE);
 
     draw_btn(hdc, {14, 82, SB_W - 14, 118}, L"+  " + TW(STR_BTN_ADD_GIF), true, HK_SIDE_ADD);
 
@@ -4236,7 +4236,7 @@ static void paint_launcher(HWND hwnd, HDC hdcOut, const RECT &paintRc) {
         draw_sharp_logo(hdc, CX + (CW - 128) / 2, cy, 128);
         SelectObject(hdc, G.fTitle); SetTextColor(hdc, CLR_TEXT);
         RECT t{CX, cy + 144, CX + CW, cy + 176};
-        DrawTextW(hdc, L"gifanima 2.9.2 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L"gifanima 2.9.3 (Windows)", -1, &t, DT_CENTER | DT_SINGLELINE);
         SelectObject(hdc, G.fBody); SetTextColor(hdc, CLR_MUTED);
         RECT d{CX + 40, cy + 184, CX + CW - 40, cy + 266};
         DrawTextW(hdc, TW(STR_ABOUT_DESC_WIN).c_str(), -1, &d, DT_CENTER | DT_WORDBREAK);
@@ -5218,7 +5218,14 @@ static LRESULT CALLBACK LauncherWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 else if (cmd == MT_PAUSE_ALL) { G.all_paused = !G.all_paused; for (auto &o : G.overlays) schedule_overlay_timer(o.get()); refresh_cardview(); }
                 else if (cmd == MT_HIDE_ALL)  { G.all_hidden = !G.all_hidden; for (auto &o : G.overlays) { render_overlay(o.get(), true); schedule_overlay_timer(o.get()); } refresh_cardview(); }
                 else if (cmd == MT_CENTER_ALL){ for (auto &o : G.overlays) center_overlay(o.get()); }
-                else if (cmd == MT_QUIT) { G.quitting = true; G.launcher_atomic = nullptr; save_config(); update_tray(false); DestroyWindow(hwnd); PostQuitMessage(0); }
+                else if (cmd == MT_QUIT) {
+                    G.quitting = true;
+                    G.launcher_atomic = nullptr;
+                    if (G.ctx_menu.hwnd) { DestroyWindow(G.ctx_menu.hwnd); G.ctx_menu.hwnd = nullptr; }
+                    for (auto &o : G.overlays) destroy_overlay_wnd(o.get());
+                    for (auto &o : G.despawning) destroy_overlay_wnd(o.get());
+                    save_config(); update_tray(false); DestroyWindow(hwnd); PostQuitMessage(0);
+                }
             }
             return 0;
         case WM_APP_SHOW_LAUNCHER:

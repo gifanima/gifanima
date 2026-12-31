@@ -509,9 +509,17 @@ static void update_idle_state_except(Daemon *d, int except_fd) {
     bool has_kwin = kwin_query_showing_desktop(d, &kwin_sd);
     if (has_kwin && kwin_sd != d->kwin_showing_desktop) {
         d->kwin_showing_desktop = kwin_sd;
-        if (!d->settings.always_on_top && !d->all_hidden) {
-            /* Ensure LAYER_BOTTOM surfaces remain valid/committed across Meta+D transitions */
-            overlay_repair_all(d, false);
+        /* NEVER map/recreate layer_surfaces while KWin showingDesktop == true,
+         * because KWin cancels Show Desktop and raises all normal windows back up.
+         * Only refresh overlays once returning from Show Desktop. */
+        if (!kwin_sd && !d->settings.always_on_top && !d->all_hidden) {
+            for (int i = 0; i < d->overlay_count; i++) {
+                Overlay *ov = d->overlays[i];
+                if (ov && !ov->removing && ov->visible && ov->configured) {
+                    ov->need_redraw = true;
+                    overlay_commit(ov);
+                }
+            }
         }
     }
     /* Idle mode is automatically disabled when always_on_top (overlay over all windows) is ON */
@@ -3485,7 +3493,26 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Clean shutdown */
+    /* Clean shutdown: notify & terminate launcher so "Sair" in tray closes EVERYTHING immediately */
+    for (int i = 0; i < d.client_count; i++) {
+        (void)write(d.clients[i], "QUIT\n", 5);
+        close(d.clients[i]);
+    }
+    d.client_count = 0;
+    if (d.launcher_pid > 0) {
+        kill(d.launcher_pid, SIGTERM);
+        for (int w = 0; w < 20; w++) {
+            int st = 0;
+            pid_t wp = waitpid(d.launcher_pid, &st, WNOHANG);
+            if (wp == d.launcher_pid || wp < 0) { d.launcher_pid = 0; break; }
+            usleep(20000);
+        }
+        if (d.launcher_pid > 0) {
+            kill(d.launcher_pid, SIGKILL);
+            waitpid(d.launcher_pid, NULL, WNOHANG);
+            d.launcher_pid = 0;
+        }
+    }
     save_config(&d);
     menu_close(&d);
     while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);

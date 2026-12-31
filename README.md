@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.9.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.2" />
+    <img src="https://img.shields.io/badge/v2.9.3-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.9.3" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,12 +58,10 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.9.2
+## Novidades da v2.9.3
 
-- **Sincronização atômica `launcher ↔ daemon` (`SET_OPT`):** o daemon agora é escritor único de `config.json` ao alterar opções, evitando que o launcher sobrescreva coordenadas `x, y` recém-arrastadas; drag, `CENTER` e redimensionamento de monitor gravam imediatamente.
-- **KDE Plasma / KWin 6:** suporte real a `org.kde.KWin.showingDesktop` (`Meta+D`) via `sd-bus` no Modo Ocioso e reparo seguro de `LAYER_BOTTOM`; limpeza de drag/popup aberto ao alternar *Sobrepor tudo / Área de trabalho*.
-- **Windows:** `WM_APP_FOREGROUND` e `TIMER_ZORDER` agora ignoram janelas próprias (`CtxMenu` / launcher) para não derrubar GIFs do desktop; suporte a múltiplos monitores via `SM_XVIRTUALSCREEN`/`SM_CXVIRTUALSCREEN` e gravação imediata ao soltar o drag.
-- **Feedback visual claro:** toast explícito e badge *Área de trabalho* nos cards quando os GIFs estão atrás das janelas abertas.
+- **Sair pela bandeja fecha tudo:** o daemon agora envia `QUIT` para todos os clientes IPC e encerra o `gifanima-launcher` junto (com `SIGTERM` + reap limpo), evitando deixar o launcher órfão aberto no Linux; no Windows, `MT_QUIT` fecha também o mini painel e todas as janelas de overlay.
+- **KDE Plasma / KWin 6 (`Meta+D`):** não recria mais superfícies durante `showingDesktop=true` (evita cancelar o *Mostrar área de trabalho* trazendo janelas de volta). *(Nota: por arquitetura do KWin 6, o atalho nativo `Show Desktop` oculta todas as superfícies `zwlr_layer_shell_v1` — inclusive `BOTTOM`, `TOP` e `OVERLAY`; para ver o GIF no desktop no KDE, minimize as janelas ou use o atalho *Minimizar todas as janelas*.)*
 
 ## Como compilar
 
