@@ -10,7 +10,7 @@ static inline const char *T(AppState *app, StrId id) {
 
 /* ---- Preview lifetime helpers ---- */
 static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
-    bool had_items = (previews && previews->len > 0);
+    bool trim_mem = (previews && previews->len >= 6);
     if (previews) {
         for (guint i = 0; i < previews->len; i++) {
             anim_preview_destroy(g_ptr_array_index(previews, i));
@@ -23,7 +23,7 @@ static void clear_flow_and_previews(GtkWidget *flow, GPtrArray *previews) {
             gtk_flow_box_remove(GTK_FLOW_BOX(flow), child);
         }
     }
-    if (had_items) malloc_trim(0);
+    if (trim_mem) malloc_trim(0);
 }
 
 /* ---- Silky 60 FPS Pre-Rendered Radial Pink Backdrop (GPU-friendly 128x72 composite) ---- */
@@ -551,6 +551,7 @@ static OverlayItem *ctx_item(ActiveCardCtx *ctx) {
 }
 
 static void on_card_pause(GtkButton *b, gpointer d)   { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->paused = !it->paused; char *cmd = g_strdup_printf("PAUSE %s %d", it->id, it->paused ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->paused = !it->paused; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
+static void on_card_lock(GtkButton *b, gpointer d)    { (void)b; ActiveCardCtx *c = d; OverlayItem *it = ctx_item(c); if (!it) return; it->locked = !it->locked; char *cmd = g_strdup_printf("LOCK %s %d", it->id, it->locked ? 1 : 0); bool ok = daemon_ipc_send(c->app, cmd); g_free(cmd); if (!ok) { it->locked = !it->locked; launcher_toast(c->app, T(c->app, STR_TOAST_DAEMON_DISC)); } else launcher_schedule_refresh_active(c->app); }
 static void send_opt_str(AppState *app, const char *key, const char *val);
 static void send_opt_bool(AppState *app, const char *key, bool val);
 static void notify_daemon_settings(AppState *app);
@@ -893,9 +894,9 @@ void launcher_refresh_active(AppState *app) {
         gtk_widget_add_css_class(card, "gifanima-card");
         gtk_widget_set_size_request(card, 232, -1);
 
-        /* Thumbnail well */
+        /* Clean preview area (no nested second white/gray block behind the GIF on "Na Tela") */
         GtkWidget *well = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        gtk_widget_add_css_class(well, "gifanima-thumb-well");
+        gtk_widget_add_css_class(well, "gifanima-thumb-well-clean");
         gtk_widget_set_size_request(well, -1, 148);
         gtk_widget_set_halign(well, GTK_ALIGN_FILL);
         gtk_widget_set_valign(well, GTK_ALIGN_FILL);
@@ -928,7 +929,7 @@ void launcher_refresh_active(AppState *app) {
         if (!app->settings.always_on_top) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_CTX_BOTTOM), "gifanima-badge-muted"));
         if (it->paused || app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_PAUSED), "gifanima-badge-warn"));
         if (app->idle_paused && !it->paused && !app->all_paused) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_IDLE), "gifanima-badge-muted"));
-        if (it->locked) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_LOCKED), "gifanima-badge-warn"));
+        if (app->settings.always_on_top && it->locked) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_LOCKED), "gifanima-badge-warn"));
         if (!it->visible || app->all_hidden) gtk_box_append(GTK_BOX(brow), make_badge(T(app, STR_BADGE_HIDDEN), "gifanima-badge-muted"));
         gtk_box_append(GTK_BOX(meta), brow);
         gtk_box_append(GTK_BOX(card), meta);
@@ -952,7 +953,7 @@ void launcher_refresh_active(AppState *app) {
         gtk_box_append(GTK_BOX(sz_row), slider);
         gtk_box_append(GTK_BOX(card), sz_row);
 
-        /* Minimal essential action toolbar: Pause, Top/Desktop, Download, Remove */
+        /* Essential action toolbar: Pause, (Lock ONLY in Overlay mode), Top/Desktop, Download, Remove */
         GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         gtk_box_set_homogeneous(GTK_BOX(bar), TRUE);
 
@@ -961,6 +962,14 @@ void launcher_refresh_active(AppState *app) {
         gtk_widget_set_tooltip_text(bp, T(app, it->paused ? STR_TT_RESUME : STR_TT_PAUSE));
         g_signal_connect_data(bp, "clicked", G_CALLBACK(on_card_pause), active_ctx_new(app, it->id), active_ctx_free, 0);
         gtk_box_append(GTK_BOX(bar), bp);
+
+        if (app->settings.always_on_top) {
+            GtkWidget *bl = gtk_button_new_from_icon_name(it->locked ? "changes-prevent-symbolic" : "changes-allow-symbolic");
+            gtk_widget_add_css_class(bl, "flat");
+            gtk_widget_set_tooltip_text(bl, T(app, it->locked ? STR_TT_UNLOCK : STR_TT_LOCK));
+            g_signal_connect_data(bl, "clicked", G_CALLBACK(on_card_lock), active_ctx_new(app, it->id), active_ctx_free, 0);
+            gtk_box_append(GTK_BOX(bar), bl);
+        }
 
         GtkWidget *btop = gtk_button_new_from_icon_name(app->settings.always_on_top ? "gifanima-layers-symbolic" : "gifanima-desktop-symbolic");
         gtk_widget_add_css_class(btop, "flat");
@@ -1657,11 +1666,24 @@ static void on_sw_min(GObject *obj, GParamSpec *p, gpointer d) {
     send_opt_bool(app, "start_minimized", app->settings.start_minimized);
 }
 static void update_idle_row_sensitivity(AppState *app) {
-    if (!app || !app->idle_switch_row) return;
-    bool disabled = app->settings.always_on_top;
-    gtk_widget_set_sensitive(app->idle_switch_row, !disabled);
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(app->idle_switch_row),
-        T(app, disabled ? STR_SET_IDLE_DISABLED_SUB : STR_SET_IDLE_SUB));
+    if (!app) return;
+    bool top = app->settings.always_on_top;
+    if (app->idle_switch_row) {
+        gtk_widget_set_sensitive(app->idle_switch_row, !top);
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(app->idle_switch_row),
+            T(app, top ? STR_SET_IDLE_DISABLED_SUB : STR_SET_IDLE_SUB));
+    }
+    if (app->lock_switch_row) {
+        gtk_widget_set_visible(app->lock_switch_row, top);
+        gtk_widget_set_sensitive(app->lock_switch_row, top);
+    }
+}
+
+static void on_sw_locknew(GObject *obj, GParamSpec *p, gpointer d) {
+    (void)p; AppState *app = d;
+    if (app->rebuilding_ui) return;
+    app->settings.lock_new_gifs = adw_switch_row_get_active(ADW_SWITCH_ROW(obj));
+    send_opt_bool(app, "lock_new_gifs", app->settings.lock_new_gifs);
 }
 
 static void on_sw_ontop(GObject *obj, GParamSpec *p, gpointer d) {
@@ -2021,13 +2043,15 @@ static GtkWidget *build_online_page(AppState *app) {
     gtk_box_append(GTK_BOX(toolbar), ref_btn);
     gtk_box_append(GTK_BOX(outer), toolbar);
 
-    /* Sleek single-line horizontally scrollable category pill bar */
+    /* Sleek single-line horizontally scrollable category pill bar (scrollbar in its own lane!) */
     GtkWidget *cat_scroll = gtk_scrolled_window_new();
     gtk_widget_add_css_class(cat_scroll, "gifanima-cat-scroll");
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(cat_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(cat_scroll), FALSE);
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(cat_scroll), TRUE);
     app->online_category_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    gtk_widget_set_margin_bottom(app->online_category_box, 4);
+    gtk_widget_set_margin_top(app->online_category_box, 2);
+    gtk_widget_set_margin_bottom(app->online_category_box, 10);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(cat_scroll), app->online_category_box);
     GtkEventController *wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
     g_signal_connect(wheel, "scroll", G_CALLBACK(on_cat_scroll_wheel), cat_scroll);
@@ -2183,8 +2207,16 @@ static GtkWidget *build_settings_page(AppState *app) {
     adw_switch_row_set_active(ADW_SWITCH_ROW(sw_idle), app->settings.idle_mode);
     g_signal_connect(sw_idle, "notify::active", G_CALLBACK(on_sw_idle), app);
     app->idle_switch_row = sw_idle;
-    update_idle_row_sensitivity(app);
     adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_idle);
+
+    GtkWidget *sw_lock = adw_switch_row_new();
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_lock), T(app, STR_SET_LOCKNEW));
+    adw_action_row_set_subtitle(ADW_ACTION_ROW(sw_lock), T(app, STR_SET_LOCKNEW_SUB));
+    adw_switch_row_set_active(ADW_SWITCH_ROW(sw_lock), app->settings.lock_new_gifs);
+    g_signal_connect(sw_lock, "notify::active", G_CALLBACK(on_sw_locknew), app);
+    app->lock_switch_row = sw_lock;
+    adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_ov), sw_lock);
+    update_idle_row_sensitivity(app);
 
     GtkWidget *sw_scr = adw_switch_row_new();
     adw_preferences_row_set_title(ADW_PREFERENCES_ROW(sw_scr), T(app, STR_SET_SCROLL));
@@ -2593,7 +2625,7 @@ void launcher_rebuild_ui(AppState *app) {
     clear_flow_and_previews(NULL, app->library_previews);
     clear_flow_and_previews(NULL, app->online_previews);
     app->active_flow = app->library_flow = app->online_flow = NULL;
-    app->idle_switch_row = app->auto_update_switch_row = app->update_btn = NULL;
+    app->idle_switch_row = app->lock_switch_row = app->auto_update_switch_row = app->update_btn = NULL;
     app->home_update_btn = app->home_update_label = NULL;
     app->online_pills_source = -1;
     app->library_loaded = false;

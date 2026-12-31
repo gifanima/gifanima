@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.10.2-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.2" />
+    <img src="https://img.shields.io/badge/v2.10.3-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.3" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -58,10 +58,13 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.10.2
+## Novidades da v2.10.3
 
-- **Corrigido GIF "fantasma" que reaparecia ao remover ou clicar em botões (KDE Plasma 6):** o menu de contexto exibia dois botões de remover — o nativo do Plasma (que ocultava o widget localmente sem avisar o `gifanima`, fazendo ele reaparecer no próximo clique em qualquer botão) e o do app. Agora o `Plasmoid.setInternalAction("remove", ...)` substitui o botão nativo do Plasma por um **único** botão **Remover GIF** que sempre remove do daemon e do `config.json`.
-- **Interface mais limpa:** removidos os botões **Travar / Destravar** do menu de contexto na área de trabalho (KDE Plasma 6), do mini painel de botão direito, dos cards ativos (agora com 4 ações essenciais: Pausar, Topo/Área de trabalho, Baixar e Remover) e a opção *Travar novos GIFs* nas Configurações, tanto no Linux quanto no Windows.
+- **Botão Travar/Destravar contextual:** aparece **somente** no modo *Sobrepor todas as janelas* (`always_on_top=true`) — no modo Área de trabalho (Linux/Plasma 6) fica oculto automaticamente por ser desnecessário.
+- **Menu de contexto do Plasma 6 com apenas 1 botão *Remover GIF*:** reforçada a remoção/ocultação da ação nativa `internalAction("remove")` antes de abrir o menu (`onContextualActionsAboutToShow`).
+- **Adição de GIFs sem engasgos:** cache de animações já decodificadas por `(id, path)` ao recarregar, deduplicação de eventos `CHANGED <seq>` e remoção de `malloc_trim(0)` desnecessário a cada atualização de card.
+- **Visual e usabilidade:** removida a caixa interna atrás da preview na página *Na Tela* (apenas o card e o destaque rosa), barra de rolagem das categorias online em faixa separada e folgada abaixo dos botões.
+- **Busca e categorias online corrigidas:** tags atualizadas no Safebooru e Danbooru (*Bocchi*, *Frieren*, *Chibi Dança*, *Dança*, *Comédia*, *Naruto*) + fallback automático (`animated_gif` → `animated` → até 5 sugestões do *autocomplete*).
 
 ## Como compilar
 

@@ -117,19 +117,19 @@ static const char *safebooru_tags_for_cat(const char *cat) {
     if (g_strcmp0(cat, "Neko Transparente") == 0)    return "cat_ears+animated_gif+transparent_background";
     if (g_strcmp0(cat, "Sticker Animado") == 0)      return "transparent_background+animated_gif+solo";
     if (g_strcmp0(cat, "Vtuber Transparente") == 0)  return "virtual_youtuber+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Bocchi Transparente") == 0)  return "gotoh_hitori+animated_gif+transparent_background";
-    if (g_strcmp0(cat, "Frieren Transparente") == 0) return "frieren+animated_gif+transparent_background";
+    if (g_strcmp0(cat, "Bocchi Transparente") == 0)  return "bocchi_the_rock!+animated_gif";
+    if (g_strcmp0(cat, "Frieren Transparente") == 0) return "sousou_no_frieren+animated_gif";
     if (g_strcmp0(cat, "Pixel Chibi") == 0)          return "chibi+pixel_art+animated_gif";
     if (g_strcmp0(cat, "Chibi GIF") == 0)            return "chibi+animated_gif";
-    if (g_strcmp0(cat, "Chibi Dança") == 0)          return "chibi+dance+animated_gif";
-    if (g_strcmp0(cat, "Dança") == 0)                return "dance+animated_gif";
-    if (g_strcmp0(cat, "Comédia") == 0)              return "comedy+animated_gif";
+    if (g_strcmp0(cat, "Chibi Dança") == 0)          return "chibi+dancing+animated_gif";
+    if (g_strcmp0(cat, "Dança") == 0)                return "dancing+animated_gif";
+    if (g_strcmp0(cat, "Comédia") == 0)              return "laughing+animated_gif";
     if (g_strcmp0(cat, "Ação") == 0)                 return "fighting+animated_gif";
     if (g_strcmp0(cat, "Waifus") == 0)               return "1girl+animated_gif";
     if (g_strcmp0(cat, "Pixel Art") == 0)            return "pixel_art+animated_gif";
     if (g_strcmp0(cat, "Naruto") == 0)               return "naruto+animated_gif";
-    if (g_strcmp0(cat, "Frieren") == 0)              return "frieren+animated_gif";
-    if (g_strcmp0(cat, "Bocchi") == 0)               return "gotoh_hitori+animated_gif";
+    if (g_strcmp0(cat, "Frieren") == 0)              return "sousou_no_frieren+animated_gif";
+    if (g_strcmp0(cat, "Bocchi") == 0)               return "bocchi_the_rock!+animated_gif";
     if (g_strcmp0(cat, "Dragon Ball") == 0)          return "dragon_ball+animated_gif";
     if (g_strcmp0(cat, "One Piece") == 0)            return "one_piece+animated_gif";
     if (g_strcmp0(cat, "Hololive") == 0)             return "hololive+animated_gif";
@@ -145,14 +145,14 @@ static const char *danbooru_tags_for_cat(const char *cat) {
     if (g_strcmp0(cat, "Chibi Transparente") == 0) return "chibi+animated_gif";
     if (g_strcmp0(cat, "Anime Transparente") == 0) return "animated_gif+transparent_background";
     if (g_strcmp0(cat, "Chibi GIF") == 0)          return "chibi+animated_gif";
-    if (g_strcmp0(cat, "Dança") == 0)              return "dance+animated_gif";
-    if (g_strcmp0(cat, "Comédia") == 0)            return "comedy+animated_gif";
+    if (g_strcmp0(cat, "Dança") == 0)              return "dancing+animated_gif";
+    if (g_strcmp0(cat, "Comédia") == 0)            return "laughing+animated_gif";
     if (g_strcmp0(cat, "Ação") == 0)               return "fighting+animated_gif";
     if (g_strcmp0(cat, "Waifus") == 0)             return "1girl+animated_gif";
     if (g_strcmp0(cat, "Frieren") == 0)            return "frieren+animated_gif";
     if (g_strcmp0(cat, "Hatsune Miku") == 0)       return "hatsune_miku+animated_gif";
     if (g_strcmp0(cat, "Bocchi") == 0)             return "gotoh_hitori+animated_gif";
-    if (g_strcmp0(cat, "Naruto") == 0)             return "naruto+animated_gif";
+    if (g_strcmp0(cat, "Naruto") == 0)             return "uzumaki_naruto+animated_gif";
     if (g_strcmp0(cat, "Pixel Art") == 0)          return "pixel_art+animated_gif";
     return NULL;
 }
@@ -755,12 +755,16 @@ typedef struct {
     char *category;
     int pending_otaku;
     bool is_custom_search;
+    bool tried_animated;
     bool tried_autocomplete;
+    GPtrArray *ac_candidates;
+    guint ac_idx;
     guint start_idx;
 } FetchCtx;
 
 static void fetch_ctx_free(FetchCtx *ctx) {
     if (!ctx) return;
+    if (ctx->ac_candidates) g_ptr_array_unref(ctx->ac_candidates);
     g_free(ctx->category);
     g_free(ctx);
 }
@@ -789,41 +793,13 @@ static void send_msg_if_valid(AppState *app, const char *url, GCancellable *canc
     g_object_unref(msg);
 }
 
-static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, gpointer user_data) {
-    SoupSession *sess = SOUP_SESSION(src);
-    FetchCtx *ctx = (FetchCtx *)user_data;
-    AppState *app = ctx->app;
-    GBytes *bytes = soup_session_send_and_read_finish(sess, res, NULL);
-    char *best_tag = NULL;
-
-    if (!app->quitting && ctx->gen == app->online_gen && bytes) {
-        gsize len = 0;
-        const gchar *data = (const gchar *)g_bytes_get_data(bytes, &len);
-        JsonParser *parser = json_parser_new();
-        if (len > 2 && json_parser_load_from_data(parser, data, (gssize)len, NULL)) {
-            JsonNode *root = json_parser_get_root(parser);
-            if (root && JSON_NODE_HOLDS_ARRAY(root)) {
-                JsonArray *arr = json_node_get_array(root);
-                if (json_array_get_length(arr) > 0) {
-                    JsonNode *en = json_array_get_element(arr, 0);
-                    if (en && JSON_NODE_HOLDS_OBJECT(en)) {
-                        JsonObject *o = json_node_get_object(en);
-                        const char *val = json_str_safe(o, "value");
-                        if (val && val[0]) best_tag = g_strdup(val);
-                    }
-                }
-            }
-        }
-        g_object_unref(parser);
-    }
-    if (bytes) g_bytes_unref(bytes);
-
-    if (best_tag && !app->quitting && ctx->gen == app->online_gen) {
-        char *enc = g_uri_escape_string(best_tag, "_()", FALSE);
+static void try_next_safebooru_ac(AppState *app, FetchCtx *ctx) {
+    if (!app->quitting && ctx->gen == app->online_gen && ctx->ac_candidates && ctx->ac_idx < ctx->ac_candidates->len) {
+        const char *tag = g_ptr_array_index(ctx->ac_candidates, ctx->ac_idx++);
+        char *enc = g_uri_escape_string(tag, "_()!", FALSE);
         char *url = g_strdup_printf(
-            "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&pid=0&tags=%s+animated_gif", enc);
+            "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=60&pid=0&tags=%s+animated", enc);
         g_free(enc);
-        g_free(best_tag);
         SoupMessage *msg = soup_message_new("GET", url);
         g_free(url);
         if (msg) {
@@ -833,10 +809,39 @@ static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, 
             return;
         }
     }
-    g_free(best_tag);
     app->online_loading = false;
     launcher_refresh_online_ui(app);
     fetch_ctx_free(ctx);
+}
+
+static void on_safebooru_autocomplete_response(GObject *src, GAsyncResult *res, gpointer user_data) {
+    SoupSession *sess = SOUP_SESSION(src);
+    FetchCtx *ctx = (FetchCtx *)user_data;
+    AppState *app = ctx->app;
+    GBytes *bytes = soup_session_send_and_read_finish(sess, res, NULL);
+
+    if (!ctx->ac_candidates) ctx->ac_candidates = g_ptr_array_new_with_free_func(g_free);
+    if (!app->quitting && ctx->gen == app->online_gen && bytes) {
+        gsize len = 0;
+        const gchar *data = (const gchar *)g_bytes_get_data(bytes, &len);
+        JsonParser *parser = json_parser_new();
+        if (len > 2 && json_parser_load_from_data(parser, data, (gssize)len, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            if (root && JSON_NODE_HOLDS_ARRAY(root)) {
+                JsonArray *arr = json_node_get_array(root);
+                guint n = MIN(json_array_get_length(arr), 5u);
+                for (guint i = 0; i < n; i++) {
+                    JsonNode *en = json_array_get_element(arr, i);
+                    if (!en || !JSON_NODE_HOLDS_OBJECT(en)) continue;
+                    const char *val = json_str_safe(json_node_get_object(en), "value");
+                    if (val && val[0]) g_ptr_array_add(ctx->ac_candidates, g_strdup(val));
+                }
+            }
+        }
+        g_object_unref(parser);
+    }
+    if (bytes) g_bytes_unref(bytes);
+    try_next_safebooru_ac(app, ctx);
 }
 
 static void on_kawaii_response(GObject *src, GAsyncResult *res, gpointer user_data) {
@@ -956,6 +961,41 @@ static void on_safebooru_response(GObject *src, GAsyncResult *res, gpointer user
     g_object_unref(parser);
     g_bytes_unref(bytes);
 
+    if (added == 0 && !ctx->tried_animated) {
+        ctx->tried_animated = true;
+        app->online_loading = true;
+        const char *preset = safebooru_tags_for_cat(ctx->category);
+        char *tags = NULL;
+        if (preset) {
+            /* Retry preset with broader 'animated' tag and without 'transparent_background' */
+            tags = g_strdup(preset);
+            char *tb = strstr(tags, "+transparent_background");
+            if (tb) memmove(tb, tb + strlen("+transparent_background"), strlen(tb + strlen("+transparent_background")) + 1);
+            char *ag = strstr(tags, "animated_gif");
+            if (ag) {
+                char *tmp = g_strndup(tags, (gsize)(ag - tags));
+                char *rep = g_strdup_printf("%sanimated%s", tmp, ag + strlen("animated_gif"));
+                g_free(tmp); g_free(tags); tags = rep;
+            }
+        } else {
+            char *enc = encode_tags_query(ctx->category);
+            tags = g_strdup_printf("%s+animated", enc);
+            g_free(enc);
+        }
+        char *url = g_strdup_printf(
+            "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=60&pid=0&tags=%s", tags);
+        g_free(tags);
+        SoupMessage *msg = soup_message_new("GET", url);
+        g_free(url);
+        if (msg) {
+            soup_session_send_and_read_async(app->soup, msg, G_PRIORITY_DEFAULT,
+                                             app->online_cancellable, on_safebooru_response, ctx);
+            g_object_unref(msg);
+            return;
+        }
+        app->online_loading = false;
+    }
+
     if (added == 0 && ctx->is_custom_search && !ctx->tried_autocomplete) {
         ctx->tried_autocomplete = true;
         app->online_loading = true;
@@ -971,6 +1011,12 @@ static void on_safebooru_response(GObject *src, GAsyncResult *res, gpointer user
             return;
         }
         app->online_loading = false;
+    }
+
+    if (added == 0 && ctx->ac_candidates && ctx->ac_idx < ctx->ac_candidates->len) {
+        app->online_loading = true;
+        try_next_safebooru_ac(app, ctx);
+        return;
     }
 
     launcher_refresh_online_ui(app);
@@ -1288,7 +1334,7 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         launcher_refresh_online_ui(app);
 
         char *url = g_strdup_printf(
-            "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=40&pid=%d&tags=%s",
+            "https://safebooru.org/index.php?page=dapi&s=post&q=index&json=1&limit=60&pid=%d&tags=%s",
             app->online_page, tags);
         g_free(tags);
 
@@ -1325,7 +1371,7 @@ void online_fetch_catalog(AppState *app, OnlineSource source, const char *catego
         launcher_refresh_online_ui(app);
 
         char *url = g_strdup_printf(
-            "https://danbooru.donmai.us/posts.json?limit=40&page=%d&tags=%s",
+            "https://danbooru.donmai.us/posts.json?limit=60&page=%d&tags=%s",
             app->online_page + 1, tags);
         g_free(tags);
 

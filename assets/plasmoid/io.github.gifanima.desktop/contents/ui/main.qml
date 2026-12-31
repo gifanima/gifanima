@@ -98,19 +98,24 @@ PlasmoidItem {
         }
     }
 
-    PlasmaCore.Action {
-        id: removeAction
-        text: "Remover GIF"
-        icon.name: "user-trash-symbolic"
-        onTriggered: {
-            if (root.overlayId.length > 0) {
-                root.sendIpc("REMOVE " + root.overlayId);
-            }
+    function hideNativeRemove() {
+        var a = Plasmoid.internalAction("remove");
+        if (a) {
+            a.visible = false;
+            a.enabled = false;
         }
+        Plasmoid.removeInternalAction("remove");
     }
 
     Component.onCompleted: {
-        Plasmoid.setInternalAction("remove", removeAction);
+        hideNativeRemove();
+    }
+
+    Connections {
+        target: Plasmoid
+        function onContextualActionsAboutToShow() {
+            root.hideNativeRemove();
+        }
     }
 
     Plasmoid.contextualActions: [
@@ -141,6 +146,12 @@ PlasmoidItem {
             text: "Abrir gifanima"
             icon.name: "io.github.gifanima"
             onTriggered: root.sendIpc("SHOW")
+        },
+        PlasmaCore.Action {
+            text: "Remover GIF"
+            icon.name: "user-trash-symbolic"
+            visible: root.overlayId.length > 0
+            onTriggered: root.sendIpc("REMOVE " + root.overlayId)
         }
     ]
 
@@ -155,6 +166,7 @@ PlasmoidItem {
         property bool userDragging: false
 
         Component.onCompleted: {
+            root.hideNativeRemove();
             if (root.skipSpawnAnim) {
                 spawnScale = 1.0;
                 spawnOpacity = 1.0;

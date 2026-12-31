@@ -14,7 +14,7 @@
 
 #define APP_ID          "io.github.gifanima"
 #define APP_NAME        "gifanima"
-#define APP_VERSION     "2.10.2"
+#define APP_VERSION     "2.10.3"
 #define APP_GITHUB_URL  "https://github.com/gifanima/gifanima"
 #define APP_RELEASES_API "https://api.github.com/repos/gifanima/gifanima/releases/latest"
 
@@ -235,7 +235,9 @@ struct _AppState {
 
     /* Settings widgets requiring live sensitivity updates */
     GtkWidget *idle_switch_row;
+    GtkWidget *lock_switch_row;
     GtkWidget *auto_update_switch_row;
+    guint64 last_config_seq;
     GtkWidget *update_btn;
     GtkWidget *home_update_btn;
     GtkWidget *home_update_label;

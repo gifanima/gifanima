@@ -69,10 +69,20 @@ static gboolean on_daemon_readable(GIOChannel *ch, GIOCondition cond, gpointer u
         }
         const char *cp = strstr(buf, "CHANGED");
         if (cp) {
-            int a = 0, b = 0;
-            int got = sscanf(cp, "CHANGED %d %d", &a, &b);
-            if (got == 2) app->idle_paused = (b != 0);
-            else if (got == 1) app->idle_paused = (a != 0);
+            unsigned long long seq = 0;
+            int idle = 0;
+            int got = sscanf(cp, "CHANGED %llu %d", &seq, &idle);
+            if (got == 2) {
+                app->idle_paused = (idle != 0);
+                if (seq > 0 && seq == app->last_config_seq) {
+                    /* Same config already loaded — just update status badge without re-decoding GIFs! */
+                    launcher_schedule_refresh_active(app);
+                    return G_SOURCE_CONTINUE;
+                }
+                if (seq > 0) app->last_config_seq = (guint64)seq;
+            } else if (got == 1) {
+                app->idle_paused = (seq != 0);
+            }
             if (!app->reload_timer_id) {
                 /* Daemon flushes config.json synchronously BEFORE broadcasting CHANGED! */
                 app->reload_timer_id = g_timeout_add(45, delayed_reload_cb, app);
@@ -257,7 +267,7 @@ bool daemon_ipc_request(AppState *app, const char *cmd, char *reply_buf, size_t 
 
 void daemon_ipc_reload_overlays(AppState *app) {
     if (!app || app->quitting) return;
-    g_ptr_array_set_size(app->overlays, 0);
+    /* Keep existing decoded GifAnim objects alive by (id, path) so adding/editing never stutters! */
     config_load(app);
     launcher_schedule_refresh_active(app);
 }

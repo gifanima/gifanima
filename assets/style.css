@@ -227,9 +227,38 @@ window.gifanima-launcher button.suggested-action:active {
     padding: 6px;
 }
 
-.gifanima-cat-scroll scrollbar {
-    min-height: 3px;
-    opacity: 0.4;
+window.gifanima-launcher flowboxchild,
+window.gifanima-launcher flowboxchild:hover,
+window.gifanima-launcher flowboxchild:selected,
+window.gifanima-launcher flowboxchild:focus {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    padding: 0;
+}
+
+.gifanima-cat-scroll scrollbar.horizontal {
+    margin-top: 6px;
+    background: transparent;
+    opacity: 0.72;
+}
+
+.gifanima-cat-scroll scrollbar.horizontal trough {
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+.gifanima-cat-scroll scrollbar.horizontal slider {
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: rgba(255, 140, 194, 0.45);
+}
+
+.gifanima-cat-scroll scrollbar.horizontal slider:hover {
+    background-color: rgba(255, 140, 194, 0.78);
 }
 
 .gifanima-page-title {
@@ -257,6 +286,13 @@ window.gifanima-launcher button.suggested-action:active {
 .gifanima-card:hover {
     background-color: rgba(28, 32, 47, 0.90);
     border-color: rgba(255, 140, 194, 0.44);
+}
+
+.gifanima-thumb-well-clean {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
 }
 
 .gifanima-thumb-well {
@@ -487,6 +523,25 @@ window.gifanima-launcher.gifanima-light .gifanima-card {
 window.gifanima-launcher.gifanima-light .gifanima-card:hover {
     background-color: rgba(255, 255, 255, 0.96);
     border-color: rgba(184, 41, 111, 0.42);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-cat-scroll scrollbar.horizontal trough {
+    background-color: rgba(90, 30, 60, 0.08);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-cat-scroll scrollbar.horizontal slider {
+    background-color: rgba(184, 41, 111, 0.36);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-cat-scroll scrollbar.horizontal slider:hover {
+    background-color: rgba(184, 41, 111, 0.65);
+}
+
+window.gifanima-launcher.gifanima-light .gifanima-thumb-well-clean {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
 }
 
 window.gifanima-launcher.gifanima-light .gifanima-thumb-well {

@@ -271,6 +271,9 @@ void config_load(AppState *app) {
     }
 
     if (app->settings.restore_session && json_object_has_member(obj, "overlays")) {
+        /* Cache already-decoded OverlayItems by (id, path) so reloads NEVER re-decode GIFs on the UI thread! */
+        GPtrArray *prev_overlays = app->overlays;
+        GPtrArray *next_overlays = g_ptr_array_new_with_free_func((GDestroyNotify)overlay_free);
         JsonNode *an = json_object_get_member(obj, "overlays");
         if (an && JSON_NODE_HOLDS_ARRAY(an)) {
             JsonArray *arr = json_node_get_array(an);
@@ -283,14 +286,35 @@ void config_load(AppState *app) {
                 if (!path || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) continue;
                 const char *name = json_get_str_safe(io, "name");
                 const char *source = json_get_str_safe(io, "source");
+                const char *id = json_get_str_safe(io, "id");
                 bool pixel_art = json_get_bool_safe(io, "pixel_art", false);
 
-                OverlayItem *item = overlay_create_item(app, path, name, source ? source : "local", pixel_art);
-                if (!item) continue;
-                const char *id = json_get_str_safe(io, "id");
-                if (id && id[0]) {
-                    g_free(item->id);
-                    item->id = g_strdup(id);
+                OverlayItem *item = NULL;
+                if (prev_overlays && id && id[0]) {
+                    for (guint j = 0; j < prev_overlays->len; j++) {
+                        OverlayItem *cand = g_ptr_array_index(prev_overlays, j);
+                        if (cand && g_strcmp0(cand->id, id) == 0 && g_strcmp0(cand->path, path) == 0) {
+                            item = g_ptr_array_steal_index(prev_overlays, j);
+                            if (name && name[0] && g_strcmp0(item->name, name) != 0) {
+                                g_free(item->name);
+                                item->name = g_strdup(name);
+                            }
+                            if (source && source[0] && g_strcmp0(item->source, source) != 0) {
+                                g_free(item->source);
+                                item->source = g_strdup(source);
+                            }
+                            item->pixel_art = pixel_art;
+                            break;
+                        }
+                    }
+                }
+                if (!item) {
+                    item = overlay_create_item(app, path, name, source ? source : "local", pixel_art);
+                    if (!item) continue;
+                    if (id && id[0]) {
+                        g_free(item->id);
+                        item->id = g_strdup(id);
+                    }
                 }
                 item->x       = (int)json_get_int_safe(io, "x", item->x);
                 item->y       = (int)json_get_int_safe(io, "y", item->y);
@@ -301,9 +325,11 @@ void config_load(AppState *app) {
                 item->locked  = json_get_bool_safe(io, "locked", false);
                 item->visible = json_get_bool_safe(io, "visible", true);
                 item->flip_x  = json_get_bool_safe(io, "flip_x", false);
-                g_ptr_array_add(app->overlays, item);
+                g_ptr_array_add(next_overlays, item);
             }
         }
+        app->overlays = next_overlays;
+        if (prev_overlays) g_ptr_array_unref(prev_overlays);
     }
 
     g_object_unref(parser);
