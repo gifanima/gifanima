@@ -11,7 +11,7 @@ PlasmoidItem {
     preferredRepresentation: fullRepresentation
     compactRepresentation: null
     toolTipMainText: Plasmoid.configuration.name || "gifanima"
-    toolTipSubText: "Área de trabalho"
+    toolTipSubText: root.isLocked ? "Posição travada" : "Arraste para mover • Scroll para redimensionar"
 
     readonly property string overlayId: Plasmoid.configuration.overlayId
     readonly property string filePath: Plasmoid.configuration.filePath
@@ -22,7 +22,15 @@ PlasmoidItem {
     readonly property bool isPixelArt: Plasmoid.configuration.pixelArt
     readonly property real gifOpacity: Math.max(0.15, Math.min(1.0, Plasmoid.configuration.gifOpacity))
     readonly property real gifSpeed: Math.max(0.25, Math.min(3.0, Plasmoid.configuration.gifSpeed))
+    readonly property real gifScale: Math.max(0.15, Math.min(3.5, Plasmoid.configuration.gifScale))
     readonly property string sockPath: Plasmoid.configuration.sockPath
+    readonly property int widgetX: Plasmoid.configuration.widgetX
+    readonly property int widgetY: Plasmoid.configuration.widgetY
+    readonly property int widgetW: Math.max(24, Plasmoid.configuration.widgetW)
+    readonly property int widgetH: Math.max(24, Plasmoid.configuration.widgetH)
+    readonly property bool skipSpawnAnim: Plasmoid.configuration.skipSpawnAnim
+
+    property real pendingScale: 0.0
 
     function encodeFileUrl(p) {
         if (!p || p.length === 0) return "";
@@ -43,12 +51,48 @@ PlasmoidItem {
         );
     }
 
+    function findAppletContainer() {
+        var p = root.parent;
+        for (var i = 0; i < 8 && p; i++) {
+            if (typeof p.dragActive === "boolean" && typeof p.editMode === "boolean") {
+                return p;
+            }
+            p = p.parent;
+        }
+        return null;
+    }
+
+    onIsPausedChanged: {
+        if (!root.isPaused && root.visOnDesk) {
+            anim.paused = false;
+            anim.playing = true;
+        }
+    }
+
+    onVisOnDeskChanged: {
+        if (root.visOnDesk && !root.isPaused) {
+            anim.paused = false;
+            anim.playing = true;
+        }
+    }
+
     Plasma5Support.DataSource {
         id: ipcExec
         engine: "executable"
         connectedSources: []
         onNewData: function(sourceName, data) {
             disconnectSource(sourceName);
+        }
+    }
+
+    Timer {
+        id: scaleDebounce
+        interval: 140
+        repeat: false
+        onTriggered: {
+            if (root.overlayId.length > 0 && root.pendingScale > 0) {
+                root.sendIpc("SCALE " + root.overlayId + " " + root.pendingScale.toFixed(3));
+            }
         }
     }
 
@@ -72,6 +116,12 @@ PlasmoidItem {
             onTriggered: root.sendIpc("FLIP " + root.overlayId)
         },
         PlasmaCore.Action {
+            text: "Centralizar"
+            icon.name: "align-horizontal-center-symbolic"
+            visible: root.overlayId.length > 0
+            onTriggered: root.sendIpc("CENTER " + root.overlayId)
+        },
+        PlasmaCore.Action {
             text: "Sobrepor todas as janelas"
             icon.name: "gifanima-layers-symbolic"
             onTriggered: root.sendIpc("SET_OPT always_on_top 1")
@@ -91,15 +141,21 @@ PlasmoidItem {
 
     fullRepresentation: Item {
         id: container
-        implicitWidth: 240
-        implicitHeight: 240
+        implicitWidth: root.widgetW
+        implicitHeight: root.widgetH
         visible: root.visOnDesk && root.fileUrl.length > 0
 
-        property real spawnScale: 0.42
-        property real spawnOpacity: 0.0
+        property real spawnScale: root.skipSpawnAnim ? 1.0 : 0.42
+        property real spawnOpacity: root.skipSpawnAnim ? 1.0 : 0.0
+        property bool userDragging: false
 
         Component.onCompleted: {
-            spawnAnim.start();
+            if (root.skipSpawnAnim) {
+                spawnScale = 1.0;
+                spawnOpacity = 1.0;
+            } else {
+                spawnAnim.start();
+            }
         }
 
         ParallelAnimation {
@@ -121,11 +177,14 @@ PlasmoidItem {
             }
         }
 
-        opacity: root.visOnDesk ? (root.gifOpacity * container.spawnOpacity) : 0.0
-        scale: container.spawnScale
+        opacity: root.visOnDesk ? (root.gifOpacity * container.spawnOpacity * (container.userDragging ? 0.88 : 1.0)) : 0.0
+        scale: container.spawnScale * (container.userDragging ? 1.03 : 1.0)
 
         Behavior on opacity {
-            NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+        }
+        Behavior on scale {
+            NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
         }
 
         AnimatedImage {
@@ -148,6 +207,115 @@ PlasmoidItem {
                 Behavior on xScale {
                     NumberAnimation { duration: 220; easing.type: Easing.InOutCubic }
                 }
+            }
+        }
+
+        MouseArea {
+            id: dragArea
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: root.isLocked ? Qt.ArrowCursor : (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+
+            property Item host: null
+            property real startHostX: 0
+            property real startHostY: 0
+            property real pressParentX: 0
+            property real pressParentY: 0
+            property real pressSceneX: 0
+            property real pressSceneY: 0
+            property bool moved: false
+
+            onPressed: function(mouse) {
+                if (root.isLocked || root.overlayId.length === 0) {
+                    mouse.accepted = false;
+                    return;
+                }
+                host = root.findAppletContainer();
+                moved = false;
+                if (host && host.parent) {
+                    startHostX = host.x;
+                    startHostY = host.y;
+                    var p = mapToItem(host.parent, mouse.x, mouse.y);
+                    pressParentX = p.x;
+                    pressParentY = p.y;
+                } else {
+                    startHostX = root.widgetX;
+                    startHostY = root.widgetY;
+                    var g = mapToGlobal(mouse.x, mouse.y);
+                    pressSceneX = g.x;
+                    pressSceneY = g.y;
+                }
+                container.userDragging = true;
+            }
+
+            onPositionChanged: function(mouse) {
+                if (!pressed || root.isLocked || !container.userDragging) return;
+                var dx = 0, dy = 0;
+                if (host && host.parent) {
+                    var p = mapToItem(host.parent, mouse.x, mouse.y);
+                    dx = p.x - pressParentX;
+                    dy = p.y - pressParentY;
+                    if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) moved = true;
+                    if (moved) {
+                        host.x = startHostX + dx;
+                        host.y = startHostY + dy;
+                    }
+                } else {
+                    var g = mapToGlobal(mouse.x, mouse.y);
+                    dx = g.x - pressSceneX;
+                    dy = g.y - pressSceneY;
+                    if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) moved = true;
+                }
+            }
+
+            onReleased: function(mouse) {
+                if (!container.userDragging) return;
+                container.userDragging = false;
+                if (!moved) {
+                    if (host) {
+                        host.x = startHostX;
+                        host.y = startHostY;
+                    }
+                    host = null;
+                    return;
+                }
+                var nx = startHostX;
+                var ny = startHostY;
+                if (host && host.parent) {
+                    nx = Math.round(host.x);
+                    ny = Math.round(host.y);
+                } else {
+                    var g = mapToGlobal(mouse.x, mouse.y);
+                    nx = Math.round(startHostX + (g.x - pressSceneX));
+                    ny = Math.round(startHostY + (g.y - pressSceneY));
+                }
+                host = null;
+                moved = false;
+                root.sendIpc("MOVE " + root.overlayId + " " + nx + " " + ny);
+            }
+
+            onCanceled: {
+                container.userDragging = false;
+                if (host && moved) {
+                    host.x = startHostX;
+                    host.y = startHostY;
+                }
+                host = null;
+                moved = false;
+            }
+
+            onWheel: function(wheel) {
+                if (root.isLocked || root.overlayId.length === 0) {
+                    wheel.accepted = false;
+                    return;
+                }
+                wheel.accepted = true;
+                var step = wheel.angleDelta.y > 0 ? 1.08 : (1.0 / 1.08);
+                var base = root.pendingScale > 0 ? root.pendingScale : root.gifScale;
+                root.pendingScale = Math.max(0.15, Math.min(3.5, base * step));
+                scaleDebounce.restart();
             }
         }
     }

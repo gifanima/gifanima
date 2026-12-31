@@ -148,6 +148,7 @@ typedef struct {
     bool visible;
     bool flip_x;
     bool pixel_art;
+    bool skip_spawn_anim;
 
     /* Refined visual animations */
     OverlayAnimMode anim_mode;
@@ -260,7 +261,13 @@ struct _Daemon {
 
     /* KDE/KWin 6 D-Bus handle (lazy, for showingDesktop / Meta+D & Idle Mode) */
     sd_bus *kwin_bus;
+    sd_bus_slot *kwin_idle_slot;
+    sd_bus_slot *kwin_sd_slot;
     bool kwin_showing_desktop;
+    bool kwin_has_active_window;
+    bool kwin_idle_script_ok;
+    char kwin_script_name[64];
+    char kwin_script_path[256];
     bool kde_plasmoid_avail;
     bool kde_plasmoid_active;
     bool kde_plasmoid_dirty;
@@ -349,6 +356,8 @@ static bool use_kde_plasmoid(Daemon *d);
 static void kde_plasmoid_clear(Daemon *d);
 static void kde_plasmoid_sync(Daemon *d);
 static void kde_plasmoid_schedule(Daemon *d);
+static void update_idle_state(Daemon *d);
+static void update_idle_state_except(Daemon *d, int except_fd);
 static void mkdir_p(const char *path);
 static void copy_file_if_changed(const char *src, const char *dst);
 static void clamp_overlay_to_screen(Overlay *ov);
@@ -551,6 +560,167 @@ static void kde_plasmoid_schedule(Daemon *d) {
     if (use_kde_plasmoid(d)) d->kde_plasmoid_dirty = true;
 }
 
+static int on_kwin_set_idle(sd_bus_message *m, void *userdata, sd_bus_error *ret_err) {
+    (void)ret_err;
+    Daemon *d = (Daemon *)userdata;
+    int has_active = 0;
+    int r = sd_bus_message_read(m, "b", &has_active);
+    if (r < 0) return r;
+    bool b = (has_active != 0);
+    if (d && b != d->kwin_has_active_window) {
+        d->kwin_has_active_window = b;
+        update_idle_state(d);
+    }
+    return sd_bus_reply_method_return(m, "");
+}
+
+static int on_kwin_showing_desktop_changed(sd_bus_message *m, void *userdata, sd_bus_error *ret_err) {
+    (void)ret_err;
+    Daemon *d = (Daemon *)userdata;
+    int showing = 0;
+    if (sd_bus_message_read(m, "b", &showing) < 0) return 0;
+    bool kwin_sd = (showing != 0);
+    if (d && kwin_sd != d->kwin_showing_desktop) {
+        d->kwin_showing_desktop = kwin_sd;
+        if (!kwin_sd && !d->settings.always_on_top && !d->all_hidden && !use_kde_plasmoid(d)) {
+            for (int i = 0; i < d->overlay_count; i++) {
+                Overlay *ov = d->overlays[i];
+                if (ov && !ov->removing && ov->visible && ov->configured) {
+                    ov->need_redraw = true;
+                    overlay_commit(ov);
+                }
+            }
+        }
+        update_idle_state(d);
+    }
+    return 0;
+}
+
+static const sd_bus_vtable kwin_idle_vtable[] = {
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD("SetHasActiveWindow", "b", "", on_kwin_set_idle, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_VTABLE_END
+};
+
+static void kde_setup_idle_monitor(Daemon *d) {
+    if (!d || d->kwin_idle_script_ok) return;
+    const char *desk = getenv("XDG_CURRENT_DESKTOP");
+    if (!desk || !strcasestr(desk, "KDE")) return;
+    if (!kde_ensure_bus(d)) return;
+
+    const char *unique = NULL;
+    if (sd_bus_get_unique_name(d->kwin_bus, &unique) < 0 || !unique || !unique[0]) return;
+
+    if (!d->kwin_idle_slot) {
+        if (sd_bus_add_object_vtable(d->kwin_bus, &d->kwin_idle_slot,
+                                     "/Idle", "io.github.gifanima.Daemon",
+                                     kwin_idle_vtable, d) < 0) {
+            return;
+        }
+    }
+    if (!d->kwin_sd_slot) {
+        (void)sd_bus_match_signal(d->kwin_bus, &d->kwin_sd_slot,
+                                  "org.kde.KWin", "/KWin",
+                                  "org.kde.KWin", "showingDesktopChanged",
+                                  on_kwin_showing_desktop_changed, d);
+    }
+
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    snprintf(d->kwin_script_name, sizeof(d->kwin_script_name), "gifanima-idle-%ld", (long)getpid());
+    snprintf(d->kwin_script_path, sizeof(d->kwin_script_path), "%s/%s.js",
+             (rt && rt[0]) ? rt : "/tmp", d->kwin_script_name);
+
+    FILE *fp = fopen(d->kwin_script_path, "wb");
+    if (!fp) return;
+    fprintf(fp,
+        "var _gaLast = null;\n"
+        "function _gaCheck() {\n"
+        "  var w = workspace.activeWindow;\n"
+        "  var has = false;\n"
+        "  if (w && !w.desktopWindow && !w.minimized && w.normalWindow) {\n"
+        "    var cls = String(w.resourceClass || '').toLowerCase();\n"
+        "    if (cls.indexOf('gifanima') === -1) has = true;\n"
+        "  }\n"
+        "  callDBus('%s', '/Idle', 'io.github.gifanima.Daemon', 'SetHasActiveWindow', has);\n"
+        "}\n"
+        "function _gaHook(w) {\n"
+        "  if (_gaLast && _gaLast !== w) {\n"
+        "    try { _gaLast.minimizedChanged.disconnect(_gaCheck); } catch (e) {}\n"
+        "  }\n"
+        "  _gaLast = w;\n"
+        "  if (w) {\n"
+        "    try { w.minimizedChanged.connect(_gaCheck); } catch (e) {}\n"
+        "  }\n"
+        "  _gaCheck();\n"
+        "}\n"
+        "workspace.windowActivated.connect(_gaHook);\n"
+        "_gaHook(workspace.activeWindow);\n",
+        unique);
+    fclose(fp);
+
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message *reply = NULL;
+    int32_t sid = -1;
+    int r = sd_bus_call_method(d->kwin_bus,
+                               "org.kde.KWin",
+                               "/Scripting",
+                               "org.kde.kwin.Scripting",
+                               "loadScript",
+                               &err, &reply, "ss",
+                               d->kwin_script_path, d->kwin_script_name);
+    if (r >= 0 && reply) {
+        (void)sd_bus_message_read(reply, "i", &sid);
+    }
+    sd_bus_error_free(&err);
+    if (reply) sd_bus_message_unref(reply);
+
+    if (r >= 0 && sid >= 0) {
+        char spath[64];
+        snprintf(spath, sizeof(spath), "/Scripting/Script%d", sid);
+        err = SD_BUS_ERROR_NULL;
+        reply = NULL;
+        int rr = sd_bus_call_method(d->kwin_bus,
+                                    "org.kde.KWin",
+                                    spath,
+                                    "org.kde.kwin.Script",
+                                    "run",
+                                    &err, &reply, "");
+        sd_bus_error_free(&err);
+        if (reply) sd_bus_message_unref(reply);
+        if (rr >= 0) {
+            d->kwin_idle_script_ok = true;
+            sd_bus_flush(d->kwin_bus);
+            return;
+        }
+    }
+    unlink(d->kwin_script_path);
+    d->kwin_script_path[0] = '\0';
+}
+
+static void kde_cleanup_idle_monitor(Daemon *d) {
+    if (!d) return;
+    if (d->kwin_bus && d->kwin_idle_script_ok && d->kwin_script_name[0]) {
+        sd_bus_error err = SD_BUS_ERROR_NULL;
+        sd_bus_message *reply = NULL;
+        (void)sd_bus_call_method(d->kwin_bus,
+                                 "org.kde.KWin",
+                                 "/Scripting",
+                                 "org.kde.kwin.Scripting",
+                                 "unloadScript",
+                                 &err, &reply, "s",
+                                 d->kwin_script_name);
+        sd_bus_error_free(&err);
+        if (reply) sd_bus_message_unref(reply);
+        d->kwin_idle_script_ok = false;
+    }
+    if (d->kwin_script_path[0]) {
+        unlink(d->kwin_script_path);
+        d->kwin_script_path[0] = '\0';
+    }
+    if (d->kwin_sd_slot) { sd_bus_slot_unref(d->kwin_sd_slot); d->kwin_sd_slot = NULL; }
+    if (d->kwin_idle_slot) { sd_bus_slot_unref(d->kwin_idle_slot); d->kwin_idle_slot = NULL; }
+}
+
 static void kde_plasmoid_install(Daemon *d) {
     const char *desk = getenv("XDG_CURRENT_DESKTOP");
     const char *no_p = getenv("GIFANIMA_NO_PLASMOID");
@@ -646,14 +816,16 @@ static void kde_plasmoid_sync(Daemon *d) {
         fputs(",name:", fp); kde_js_escape(fp, ov->name);
         fputs(",path:", fp); kde_js_escape(fp, ov->path);
         fprintf(fp,
-            ",x:%d,y:%d,w:%d,h:%d,paused:%s,locked:%s,flip:%s,pix:%s,op:%.3f,spd:%.3f}",
+            ",x:%d,y:%d,w:%d,h:%d,paused:%s,locked:%s,flip:%s,pix:%s,op:%.3f,spd:%.3f,sc:%.3f,skip:%s}",
             ov->x, ov->y, ov->surf_w, ov->surf_h,
             is_paused ? "true" : "false",
             ov->locked ? "true" : "false",
             ov->flip_x ? "true" : "false",
             ov->pixel_art ? "true" : "false",
             clamp_d(ov->opacity, 0.15, 1.0),
-            clamp_d(ov->speed, 0.25, 3.0));
+            clamp_d(ov->speed, 0.25, 3.0),
+            clamp_d(ov->scale, 0.15, 3.5),
+            ov->skip_spawn_anim ? "true" : "false");
         written++;
     }
 
@@ -665,7 +837,22 @@ static void kde_plasmoid_sync(Daemon *d) {
         "    var it = items[k];"
         "    keep[it.id] = true;"
         "    var w = existing[it.id];"
-        "    if (!w) {"
+        "    var needCreate = !w;"
+        "    if (w) {"
+        "      w.currentConfigGroup = ['General'];"
+        "      var ox = parseInt(w.readConfig('widgetX', '0'), 10);"
+        "      var oy = parseInt(w.readConfig('widgetY', '0'), 10);"
+        "      var ow = parseInt(w.readConfig('widgetW', '0'), 10);"
+        "      var oh = parseInt(w.readConfig('widgetH', '0'), 10);"
+        "      if (isNaN(ox) || isNaN(oy) || isNaN(ow) || isNaN(oh) ||"
+        "          Math.abs(ox - it.x) > 2 || Math.abs(oy - it.y) > 2 ||"
+        "          Math.abs(ow - it.w) > 2 || Math.abs(oh - it.h) > 2) {"
+        "        w.remove();"
+        "        w = null;"
+        "        needCreate = true;"
+        "      }"
+        "    }"
+        "    if (needCreate) {"
         "      w = desk.addWidget('io.github.gifanima.desktop', it.x, it.y, it.w, it.h);"
         "    }"
         "    w.currentConfigGroup = ['General'];"
@@ -683,8 +870,14 @@ static void kde_plasmoid_sync(Daemon *d) {
         "    upd('pixelArt', it.pix);"
         "    upd('gifOpacity', it.op);"
         "    upd('gifSpeed', it.spd);"
+        "    upd('gifScale', it.sc);"
+        "    upd('widgetX', it.x);"
+        "    upd('widgetY', it.y);"
+        "    upd('widgetW', it.w);"
+        "    upd('widgetH', it.h);"
+        "    upd('skipSpawnAnim', it.skip);"
         "    upd('sockPath', sock);"
-        "    if (dirty) w.reloadConfig();"
+        "    if (dirty || needCreate) w.reloadConfig();"
         "  }"
         "  for (var oid2 in existing) {"
         "    if (!keep[oid2]) existing[oid2].remove();"
@@ -748,8 +941,11 @@ static void update_idle_state_except(Daemon *d, int except_fd) {
         } else if (getenv("NIRI_SOCKET")) {
             want = niri_has_focused_window();
         } else if (has_kwin) {
-            /* On KDE Plasma 6: pause when normal desktop isn't shown via Meta+D */
-            want = !kwin_sd;
+            /* On KDE Plasma 6: play on Show Desktop (Meta+D) or when no normal window is focused;
+             * pause ONLY when a real, non-minimized, non-gifanima window is active. */
+            if (kwin_sd) want = false;
+            else if (d->kwin_idle_script_ok) want = d->kwin_has_active_window;
+            else want = false;
         }
     }
     if (want != d->idle_paused) {
@@ -870,7 +1066,21 @@ static void mkdir_p(const char *path) {
 static void copy_file_if_changed(const char *src, const char *dst) {
     struct stat ss, sd;
     if (stat(src, &ss) != 0) return;
-    if (stat(dst, &sd) == 0 && ss.st_size == sd.st_size) return;
+    if (stat(dst, &sd) == 0 && ss.st_size == sd.st_size) {
+        FILE *f1 = fopen(src, "rb");
+        FILE *f2 = fopen(dst, "rb");
+        bool same = (f1 && f2);
+        char b1[4096], b2[4096];
+        while (same) {
+            size_t r1 = fread(b1, 1, sizeof(b1), f1);
+            size_t r2 = fread(b2, 1, sizeof(b2), f2);
+            if (r1 != r2 || (r1 > 0 && memcmp(b1, b2, r1) != 0)) same = false;
+            if (r1 == 0) break;
+        }
+        if (f1) fclose(f1);
+        if (f2) fclose(f2);
+        if (same) return;
+    }
     FILE *sf = fopen(src, "rb");
     FILE *df = fopen(dst, "wb");
     if (sf && df) {
@@ -1326,6 +1536,7 @@ static void load_config(Daemon *d) {
                         ov->locked = json_read_bool(item_json, "locked", false);
                         ov->visible = json_read_bool(item_json, "visible", true);
                         ov->flip_x = json_read_bool(item_json, "flip_x", false);
+                        ov->skip_spawn_anim = true;
                         ov->surf_w = clamp_i((int)lround((double)stream_anim_width(ov->anim) * ov->scale), 24, 2400);
                         ov->surf_h = clamp_i((int)lround((double)stream_anim_height(ov->anim) * ov->scale), 24, 2400);
                     }
@@ -3345,11 +3556,31 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
             ipc_reply(reply_fd, "OK\n");
             daemon_broadcast_state_except(d, reply_fd);
         } else ipc_reply(reply_fd, "ERR bad_args\n");
+    } else if (strncmp(line, "MOVE ", 5) == 0) {
+        char id[96] = {0}; int nx = 0, ny = 0;
+        if (sscanf(line + 5, "%95s %d %d", id, &nx, &ny) == 3) {
+            Overlay *ov = overlay_find(d, id);
+            if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            if (ov->locked) { ipc_reply(reply_fd, "ERR locked\n"); return; }
+            ov->x = nx;
+            ov->y = ny;
+            clamp_overlay_to_screen(ov);
+            ov->skip_spawn_anim = true;
+            if (!use_kde_plasmoid(d)) {
+                overlay_commit(ov);
+            } else {
+                kde_plasmoid_schedule(d);
+            }
+            save_config(d);
+            ipc_reply(reply_fd, "OK\n");
+            daemon_broadcast_state_except(d, reply_fd);
+        } else ipc_reply(reply_fd, "ERR bad_args\n");
     } else if (strncmp(line, "SCALE ", 6) == 0) {
         char id[96] = {0}; double v = 1.0;
         if (sscanf(line + 6, "%95s %lf", id, &v) == 2) {
             Overlay *ov = overlay_find(d, id);
             if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+            ov->skip_spawn_anim = true;
             overlay_set_scale(ov, v);
             kde_plasmoid_schedule(d);
             ipc_reply(reply_fd, "OK\n");
@@ -3357,6 +3588,7 @@ static void handle_ipc_line(Daemon *d, const char *line, int reply_fd) {
     } else if (strncmp(line, "CENTER ", 7) == 0) {
         Overlay *ov = overlay_find(d, line + 7);
         if (!ov) { ipc_reply(reply_fd, "ERR not_found\n"); return; }
+        ov->skip_spawn_anim = true;
         overlay_center(ov);
         save_config(d);
         kde_plasmoid_schedule(d);
@@ -3456,6 +3688,7 @@ int main(int argc, char **argv) {
     load_config(&d);
     refresh_effective_theme(&d);
     kde_plasmoid_install(&d);
+    kde_setup_idle_monitor(&d);
     d.hypr_ev_fd = hypr_open_event_socket();
     update_idle_state(&d);
     if (opt_add && opt_add[0]) {
@@ -3585,6 +3818,11 @@ int main(int argc, char **argv) {
             if (900 < timeout_ms) timeout_ms = 900;
         } else if (d.idle_paused) {
             d.idle_paused = false;
+            uint64_t rt = now_ms();
+            for (int i = 0; i < d.overlay_count; i++) {
+                d.overlays[i]->next_frame_ms = rt + 20;
+            }
+            kde_plasmoid_schedule(&d);
             daemon_broadcast_state(&d);
         }
         for (int i = 0; i < d.overlay_count; i++) {
@@ -3674,12 +3912,20 @@ int main(int argc, char **argv) {
         }
         wl_display_flush(d.display);
 
-        struct pollfd fds[4 + MAX_CLIENTS];
+        if (d.kwin_bus) {
+            while (sd_bus_process(d.kwin_bus, NULL) > 0) {}
+            sd_bus_flush(d.kwin_bus);
+        }
+
+        struct pollfd fds[5 + MAX_CLIENTS];
         int nfds = 0;
         fds[nfds++] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
         int tray_fd = sd_tray_get_fd(d.tray);
         int tray_idx = -1;
         if (tray_fd >= 0) { tray_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = tray_fd, .events = POLLIN }; }
+        int kwin_fd = d.kwin_bus ? sd_bus_get_fd(d.kwin_bus) : -1;
+        int kwin_idx = -1;
+        if (kwin_fd >= 0) { kwin_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = kwin_fd, .events = POLLIN }; }
         int hypr_idx = -1;
         if (d.hypr_ev_fd >= 0) { hypr_idx = nfds; fds[nfds++] = (struct pollfd){ .fd = d.hypr_ev_fd, .events = POLLIN }; }
         int listen_idx = -1;
@@ -3705,6 +3951,9 @@ int main(int argc, char **argv) {
         }
         if (tray_idx >= 0 && (fds[tray_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             sd_tray_process(d.tray);
+        }
+        if (kwin_idx >= 0 && (fds[kwin_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            while (d.kwin_bus && sd_bus_process(d.kwin_bus, NULL) > 0) {}
         }
         if (hypr_idx >= 0 && (fds[hypr_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
             hypr_process_events(&d);
@@ -3778,6 +4027,7 @@ int main(int argc, char **argv) {
     menu_close(&d);
     while (d.overlay_count > 0) overlay_free(d.overlays[--d.overlay_count]);
     sd_tray_free(d.tray);
+    kde_cleanup_idle_monitor(&d);
     if (d.kwin_bus) { sd_bus_unref(d.kwin_bus); d.kwin_bus = NULL; }
     if (d.hypr_ev_fd >= 0) { close(d.hypr_ev_fd); d.hypr_ev_fd = -1; }
     if (d.listen_fd >= 0) { close(d.listen_fd); unlink(d.sock_path); }

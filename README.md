@@ -8,7 +8,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 <p>
   <a href="https://github.com/gifanima/gifanima/releases/latest">
-    <img src="https://img.shields.io/badge/v2.10.0-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.0" />
+    <img src="https://img.shields.io/badge/v2.10.1-e85d9f?style=flat-square&label=release&labelColor=1b1d26" alt="v2.10.1" />
   </a>
   <img src="https://img.shields.io/badge/Linux%20%7C%20Windows-2b2f3d?style=flat-square" alt="Linux e Windows" />
   <img src="https://img.shields.io/badge/10%20idiomas-2b2f3d?style=flat-square" alt="10 idiomas" />
@@ -36,7 +36,7 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 
 ## Download
 
-- **Linux (x86_64):** [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) — 1,59 MB (portátil)
+- **Linux (x86_64):** [`gifanima-x86_64.AppImage`](https://github.com/gifanima/gifanima/releases/latest) — 1,60 MB (portátil)
 - **Windows (x64):** [`gifanima.exe`](https://github.com/gifanima/gifanima/releases/latest) — 1,58 MB (executável único)
 
 ## Recursos
@@ -58,13 +58,11 @@ GIFs animados transparentes e *desktop pets* na tela — nativo, leve e open sou
 - **Chibi Showcase (LofiBot)** — coleção curada em estilo *rounded* e *pixel art*
 - **nekos.best**, **OtakuGIFs**, **Kawaii.red**, **PurrBot** e **nekos.life** — reações, dança e animações fofas
 
-## Novidades da v2.10.0
+## Novidades da v2.10.1
 
-- **Integração nativa com KDE Plasma 6 (Plasmoid embutido):** o widget `io.github.gifanima.desktop` vai empacotado direto dentro do AppImage e é instalado automaticamente em `~/.local/share/plasma/plasmoids/` (sem root e sem passos manuais).
-  - No modo **Área de trabalho** (`always_on_top=false`), os GIFs renderizam nativamente dentro do `plasmashell` (`role=desktop`), permanecendo **100% visíveis mesmo ao apertar `Windows + D` (`Meta+D`)**, acima do papel de parede e abaixo das janelas normais.
-  - Sincronização em tempo real com o launcher (adicionar, pausar, travar, opacidade, velocidade, espelhar, remover e alternância instantânea para *Sobrepor tudo* sem duplicar o GIF).
-  - Inclui menu de contexto direto no desktop (Pausar, Travar, Espelhar, *Sobrepor todas as janelas*, Abrir gifanima e Remover), animação elástica de entrada e espelhamento 3D suave.
-- Mantidas todas as correções da v2.9.3 (sair pela bandeja fecha launcher + daemon + widgets limpos).
+- **Modo ocioso corrigido no KDE Plasma 6:** substitui a checagem antiga por um listener nativo em tempo real (`org.kde.KWin.showingDesktopChanged` + script KWin 6 leve via D-Bus monitorando `workspace.activeWindow`). O GIF agora retoma **imediatamente** ao sair do foco de janelas normais, minimizar tudo, clicar na área de trabalho, apertar `Meta+D` ou desligar o modo ocioso.
+- **Mover e redimensionar GIF direto na área de trabalho (KDE Plasma 6):** agora basta **arrastar com o botão esquerdo** para reposicionar o GIF (com `MOVE <id> <x> <y>`, salvo em `config.json`, sem animação de *bounce* ao soltar) e usar o **scroll** para redimensionar. Também inclui a opção **Centralizar** no menu de contexto do desktop.
+- Atualização byte-a-byte do plasmoid embutido (`io.github.gifanima.desktop` v2.10.1) ao iniciar.
 
 ## Como compilar
 
